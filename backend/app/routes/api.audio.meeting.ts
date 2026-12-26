@@ -132,9 +132,14 @@ export async function meetingHandler(req: Request, res: Response) {
   const starts = new Set(
     audible.map((c) => String(c.original_id) + ":" + (+c.start)),
   );
+  const sourceEnd = (source: string) => {
+    const file = byId.get(source);
+    return file?.duration && file.start
+      ? +file.start + Math.round(file.duration * 1000)
+      : Infinity;
+  };
   const parts = audible.map((c) => {
     const source = String(c.original_id);
-    const file = byId.get(source);
     const start = +c.start;
     const { ms } = measured.get(String(c._id))!;
     // Segmented Opus has a 6.5ms encoder delay. Only bridge that rounding
@@ -143,14 +148,11 @@ export async function meetingHandler(req: Request, res: Response) {
     const slot = ms >= 9993 && starts.has(source + ":" + (start + 10000))
       ? 10000
       : ms;
-    const fileEnd = file?.duration && file.start
-      ? +file.start + Math.round(file.duration * 1000)
-      : Infinity;
     return {
       id: String(c._id),
       source,
       start,
-      end: Math.min(start + slot, fileEnd),
+      end: Math.min(start + slot, sourceEnd(source)),
     };
   }).filter((p) => ranges.some((r) => p.start < r.end && p.end > r.start));
   const alternatives = originalId
@@ -327,7 +329,11 @@ export async function meetingHandler(req: Request, res: Response) {
       });
     }
   }
-  const text = meetingText(selected, plan.coverage, turns, includeNames);
+  const coverage = plan.coverage.map((part) => ({
+    ...part,
+    atSourceEnd: part.end === sourceEnd(part.source),
+  }));
+  const text = meetingText(selected, coverage, turns, includeNames);
   const preview: MeetingPreview = {
     sources,
     gaps: plan.gaps,
@@ -337,7 +343,7 @@ export async function meetingHandler(req: Request, res: Response) {
     ...(includeNames && action === "preview"
       ? {
         anonymousTranscript:
-          meetingText(selected, plan.coverage, turns, false).transcript,
+          meetingText(selected, coverage, turns, false).transcript,
       }
       : {}),
     omitted: text.omitted,

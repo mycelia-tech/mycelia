@@ -389,3 +389,63 @@ Deno.test("An empty decoded tail adds no coverage, while invalid Opus fails", as
   )
     .rejects.toThrow("Could not decode");
 });
+
+Deno.test("Only the declared physical end can absorb an Opus packet overrun", () => {
+  const fileEnd = Math.round(12.777 * 1000);
+  const parts = [
+    { id: "1", source: "a", start: 0, end: 10000 },
+    { id: "2", source: "a", start: 10000, end: fileEnd },
+  ];
+  function render(
+    cut: number,
+    tail: number,
+    timed: boolean,
+    known = true,
+    extra = false,
+    edited = false,
+  ) {
+    const coverage = planAudio(parts, [{ start: 0, end: cut }]).coverage.map(
+      (part) => ({
+        ...part,
+        atSourceEnd: known && part.end === fileEnd,
+      }),
+    );
+    return meetingText([{
+      original: "a",
+      start: new Date(0),
+      end: new Date(13000),
+      segments: [
+        {
+          start: 12,
+          end: tail,
+          text: edited ? "Edited" : extra ? "Last Hidden" : "Last",
+          words: timed
+            ? [
+              { word: "Last", start: 12, end: tail },
+              ...(extra
+                ? [{ word: " Hidden", start: 12.777, end: 12.79 }]
+                : []),
+            ]
+            : undefined,
+        },
+        { start: 12.777, end: 12.79, text: "Outside" },
+      ],
+    }], coverage);
+  }
+  for (const timed of [true, false]) {
+    for (const cut of [12777, 14000]) {
+      const result = render(cut, 12.787, timed);
+      expect(result.transcript).toBe("[00:00:12] Last\n");
+      expect(result.omitted).toBe(0);
+      expect(result.srt).toContain("00:00:12,000 --> 00:00:12,777");
+      expect(render(cut, 12.797, timed).transcript).toBe(result.transcript);
+      expect(render(cut, 12.798, timed).transcript).toBe("");
+      expect(render(cut, 12.787, timed, false).transcript).toBe("");
+    }
+    expect(render(12776, 12.787, timed).transcript).toBe("");
+  }
+  expect(render(12777, 12.787, true, true, true).transcript).toBe(
+    "[00:00:12] Last\n",
+  );
+  expect(render(12777, 12.787, true, true, true, true).omitted).toBe(1);
+});

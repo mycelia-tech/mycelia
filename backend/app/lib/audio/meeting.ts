@@ -84,7 +84,8 @@ function splitCue(
 
 export function meetingText(
   docs: Transcript[],
-  ranges: (MeetingRange & { source?: string; at?: number })[],
+  ranges:
+    (MeetingRange & { source?: string; at?: number; atSourceEnd?: boolean })[],
   turns: MeetingTurn[] = [],
   includeNames = false,
 ) {
@@ -127,7 +128,25 @@ export function meetingText(
           end: absolute(w.end),
           word: w.word ?? w.text ?? "",
         }));
-        if (start < range.start || end > range.end) {
+        // Concatenated Opus can outlast the declared source by part of
+        // one packet. Never extend a user cut or bridge missing audio.
+        if (range.atSourceEnd) {
+          if (end > range.end && end <= range.end + 20) end = range.end;
+          for (const word of words) {
+            if (
+              word.start < range.end && word.end > range.end &&
+              word.end <= range.end + 20
+            ) {
+              word.end = range.end;
+            }
+          }
+        }
+        if (
+          start < range.start || end > range.end ||
+          words.some((w) =>
+            w.start < range.start || w.start >= range.end || w.end > range.end
+          )
+        ) {
           // A cut must not reintroduce words removed by manual edits.
           const pieces = wordPieces(text, words.map((w) => w.word));
           const indices = words.flatMap((w, i) =>
