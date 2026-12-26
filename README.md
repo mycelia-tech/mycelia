@@ -35,6 +35,8 @@ verified operation; see [access-log recovery](DEVELOPMENT.md#access-log-memory-a
   other clients: one Whisper model serves file transcription and WhisperLiveKit
   streaming, with separate anonymous speaker diarization.
 - Audio recording, playback (0.5x–3x speed, volume up to 300%), and WAV export.
+  Short conversations use native browser playback with volume up to 100%.
+- **[Export a meeting](#export-a-meeting)** by time or by selecting conversations.
 - Pipeline monitoring UI with real-time session tracking and error handling.
 
 - **Speakers** lists conversations and clips for each voice. Filter loaded
@@ -44,6 +46,48 @@ verified operation; see [access-log recovery](DEVELOPMENT.md#access-log-memory-a
   Telegram links. Check the person before linking.
 - **Search → Local text** searches stored objects, transcripts, photo descriptions
   and OCR without a query embedding or a running RAG service.
+
+### Export a meeting
+
+1. In **Timeline**, select a time span and choose **Export meeting**. Or check
+   cards in **Conversations** and click **Export selected**. You can also start
+   from a conversation, an imported source file or **Home → Audio & transcripts → Export meeting**.
+2. Adjust the dates and seconds in **Audio range**. **Full range** keeps
+   everything between the endpoints. **Selected only** trims checked clips to
+   those endpoints, joins them in chronological order and skips the time between
+   them. Overlapping intervals play once. Each ZIP supports up to 200 clips
+   and six hours. Choose a recording if two sources overlap.
+3. Use **Preview start** and **Preview end** to check the first and last 15
+   seconds. Check the duration, gaps and transcript. Missing audio inside a clip becomes
+   silence. Transcription runs in **Pipeline**. Use **Refresh** after processing.
+   Speaker numbers appear once diarization has processed the recording. Each
+   recording and diarization run has its own voices. A question mark flags
+   uncertain attribution. **Include manually confirmed names** adds only
+   reviewed names on clearly aligned lines. It starts off for each selection.
+   Check the spoken words, transcript and recap for personal details.
+   Review the included summaries, write your own recap or click **Generate**
+   to send the selected text to a configured AI provider. To keep generation on
+   a specific server, pick a model under that provider's name. Automatic routing
+   can include cloud providers. Usage may be billed.
+4. Select **Smaller M4A for sharing** for 24 kbps audio instead of 48 kbps.
+   **Download ZIP** includes M4A audio and, when available, a timed TXT transcript,
+   SRT subtitles, an offline reader and the non-empty recap. Extract the ZIP
+   and open `index.html` in a browser to search the transcript and click timestamps
+   to play the recording. Review the files before sharing.
+
+For future recordings, check **Settings → Diarization** for an enabled,
+healthy service and **Jobs** for the `diarization` worker. Check **Raw
+transcript** or open a conversation to see the numbered turns. Recognizing
+people is a separate step. **Settings → Feature Flags → Speaker Identification**
+enables profile suggestions during diarization. Use **Profiles & samples** to
+check existing profiles, then **Review & calibration** to check the selected
+profile and the active **Timeline voice model**. Picking a profile changes the
+view. Automatic matches and legacy suggestions can be wrong.
+
+**Save as one conversation** creates a separate card with the chosen time
+ranges and recap. The existing cards and source audio stay intact. This action
+is available for timeline selections without a source filter. Downloading an
+export does not create a card or send files to anyone.
 
 ### Interactive Timeline
 
@@ -583,7 +627,9 @@ There is no permanent staging archive, but transient processing and Mongo still
 need free disk space. Source access stays read-only; the network-enabled Bridge
 only sends to its authenticated local helper. **Automatic import** is off by
 default, with 1/5/15-minute intervals. Closing the window keeps the menu-bar app
-running; **Pause/Quit** stop new work. Bridge login auto-start is not configured.
+running. **Pause** disables automatic import. **Quit** preserves it for the
+next launch. See the [native guide](native/voice-memos-bridge/README.md#starting-at-login)
+for optional login startup.
 VAD/transcription remain in Pipeline. The legacy 8001 service is separate and
 is not reconfigured by Bridge setup; old already-running daemons should be
 stopped before using the new importer. Details and security boundaries are in

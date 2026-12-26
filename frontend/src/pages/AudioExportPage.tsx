@@ -1,155 +1,748 @@
 import { useState } from "react";
-import { apiClient } from "@/lib/api";
+import { Link, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { ObjectId } from "bson";
+import { Download, Loader2, RefreshCw, Wand2 } from "lucide-react";
+import { api } from "@/lib/api";
 import { SmartBackButton } from "@/components/SmartBackButton";
 import { DateRangePicker } from "@/components/DateRangePicker";
+import { ModelSelector } from "@/components/ModelSelector";
+import { MeetingBoundaryAudio } from "@/components/MeetingBoundaryAudio";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Download, Loader2 } from "lucide-react";
-import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { resolveDefaultTimeZone } from "@/lib/timeZones";
+import {
+  replaceZonedTime,
+  zonedDateKey,
+  zonedTimeInputValue,
+} from "@/lib/datePicker";
+import {
+  clipConversations,
+  type Conversation,
+  conversationRanges,
+  generateRecap,
+  savedRecaps,
+} from "@/lib/meetingExport";
+import {
+  durationMs,
+  maxMeetingMs,
+  type MeetingPreview,
+  type MeetingRange,
+} from "@myceliasdk/meeting.ts";
 
-const AudioExportPage = () => {
-  const [startDate, setStartDate] = useState<Date | null>(
-    new Date(Date.now() - 3600000),
-  );
-  const [endDate, setEndDate] = useState<Date | null>(new Date());
-  const [originalId, setOriginalId] = useState<string>("");
-  const [downloading, setDownloading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+const endpoint = "/api/audio/meeting";
+const day = 86400000;
+function duration(ms: number) {
+  return new Date(Math.round(ms / 1000) * 1000).toISOString().slice(11, 19);
+}
 
-  const handleDownload = async () => {
-    if (!startDate || !endDate) {
-      setError("Please select both start and end times");
-      return;
-    }
+function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
 
-    if (endDate <= startDate) {
-      setError("End time must be after start time");
-      return;
-    }
-
-    setError(null);
-    setDownloading(true);
-
+function Preview(
+  { ranges, items, zone, source, setSource, busy, setBusy, refresh }: {
+    ranges: MeetingRange[];
+    items: Conversation[];
+    zone: string;
+    source: string;
+    setSource: (value: string) => void;
+    busy: string;
+    setBusy: (value: string) => void;
+    refresh: () => void;
+  },
+) {
+  const [includeConfirmedNames, setIncludeConfirmedNames] = useState(false);
+  const body = { ranges, includeConfirmedNames, ...(source ? { originalId: source } : {}) };
+  const preview = useQuery({
+    queryKey: ["meeting-preview", body],
+    queryFn: async ({ signal }) =>
+      (await api.fetch(endpoint, {
+        method: "POST",
+        body: JSON.stringify({ ...body, action: "preview" }),
+        signal,
+      })).json() as Promise<MeetingPreview>,
+    retry: false,
+    refetchOnWindowFocus: false,
+    gcTime: 0,
+  });
+  const data = preview.data;
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState<string>();
+  const [model, setModel] = useState("medium");
+  const [provider, setProvider] = useState<string>();
+  const [title, setTitle] = useState("");
+  const [saved, setSaved] = useState("");
+  const [compact, setCompact] = useState(false);
+  const start = new Date(ranges[0].start);
+  const stamp = zonedDateKey(start, zone) + "_" +
+    zonedTimeInputValue(start, zone, "second").replaceAll(":", "-");
+  const recap = draft ?? (source ? "" : savedRecaps(items, ranges));
+  const missing = durationMs(data?.gaps ?? []);
+  const available = durationMs(ranges) - missing;
+  async function perform(
+    action: "audio" | "zip" | "generate" | "save" | "wav",
+  ) {
+    if (!data || busy) return;
+    setBusy(action);
+    setError("");
     try {
-      const startParam = (startDate.getTime() / 1000).toString();
-      const endParam = (endDate.getTime() / 1000).toString();
-
-      let url = `/api/audio/wav?start=${encodeURIComponent(startParam)}&end=${
-        encodeURIComponent(endParam)
-      }`;
-
-      if (originalId.trim()) {
-        url += `&original_id=${encodeURIComponent(originalId.trim())}`;
+      if (action === "generate") {
+        // Adding names to a local download should not send profile names
+        // to the recap provider or leave them in a later anonymous draft.
+        const input = includeConfirmedNames
+          ? await (await api.fetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ ...body, action: "preview", includeConfirmedNames: false }),
+          })).json() as MeetingPreview
+          : data;
+        setDraft(await generateRecap(input.transcript, model, provider));
+      } else if (action === "save") {
+        const result = await api.callResource("objects", {
+          action: "create",
+          object: {
+            name: title.trim(),
+            isConversation: true,
+            timeRanges: ranges.map((r) => ({
+              start: new Date(r.start),
+              end: new Date(r.end),
+            })),
+            summaries: [{
+              date: new Date(),
+              text: recap.trim(),
+              model: "meeting",
+              modelName: "Meeting export",
+              exportRanges: ranges,
+            }],
+          },
+        });
+        if (!result?.insertedId) {
+          throw new Error("Could not save the conversation");
+        }
+        setSaved(String(result.insertedId));
+      } else {
+        const wav =
+          `/api/audio/wav?start=${ranges[0].start / 1000}&end=${
+            ranges[0].end / 1000
+          }` +
+          (source ? `&original_id=${source}` : "");
+        const blob = action === "wav"
+          ? await api.getBlob(wav)
+          : await (await api.fetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify({
+              ...body,
+              action,
+              compact,
+              revision: data.revision,
+              recap: action === "zip" ? recap : undefined,
+            }),
+          })).blob();
+        download(
+          blob,
+          `meeting_${stamp}.${action === "audio" ? "m4a" : action}`,
+        );
       }
-
-      const blob = await apiClient.getBlob(url);
-
-      const downloadUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-
-      const startISO = startDate.toISOString().replace(/[:.]/g, "-");
-      const endISO = endDate.toISOString().replace(/[:.]/g, "-");
-      link.download = `audio_${startISO}_${endISO}.wav`;
-
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      URL.revokeObjectURL(downloadUrl);
-    } catch (err) {
-      console.error("Failed to download audio:", err);
-      setError(err instanceof Error ? err.message : "Failed to download audio");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Export failed");
     } finally {
-      setDownloading(false);
+      setBusy("");
     }
-  };
-
-  const duration = startDate && endDate && endDate > startDate
-    ? endDate.getTime() - startDate.getTime()
-    : 0;
-  const durationSeconds = duration / 1000;
-  const durationMinutes = Math.floor(durationSeconds / 60);
-  const durationSecondsRemainder = durationSeconds % 60;
-
+  }
+  const text = data?.transcript;
   return (
-    <div className="w-full max-w-2xl space-y-4">
-      <div className="flex items-center gap-4">
-        <SmartBackButton defaultPath="/audio" />
-        <h1 className="text-2xl font-semibold tracking-tight">Export Audio</h1>
+    <section className="min-w-0 space-y-4 rounded-xl border bg-card p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-semibold">Review export</h2>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!!busy || preview.isFetching}
+          onClick={() => {
+            refresh();
+            void preview.refetch();
+          }}
+        >
+          <RefreshCw className={preview.isFetching ? "animate-spin" : ""} />
+          {" "}
+          Refresh
+        </Button>
       </div>
-
-      <div className="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
-        <div className="space-y-4">
-          {startDate && endDate && (
-            <DateRangePicker
-              label="Audio range *"
-              value={{ start: startDate, end: endDate }}
-              onChange={(value) => {
-                setStartDate(value.start);
-                if (value.end) setEndDate(value.end);
-              }}
-              precision="second"
-              showAudioTimeline
-            />
+      <p className="text-sm tabular-nums">
+        {duration(durationMs(ranges))} · {ranges.length === 1
+          ? "One continuous range"
+          : `${ranges.length} clips joined in time order`}
+      </p>
+      {preview.isPending && <p role="status">Checking recordings…</p>}
+      {preview.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {preview.error.message}
+          {includeConfirmedNames && <button type="button" className="ml-2 underline"
+            onClick={() => setIncludeConfirmedNames(false)}>Use anonymous labels</button>}
+        </p>
+      )}
+      {data && (
+        <>
+          {(data.sources.length > 1 || source) && (
+            <label className="block text-sm">
+              Recording
+              <select
+                value={source}
+                disabled={!!busy}
+                onChange={(e) => setSource(e.target.value)}
+                className="mt-1 w-full rounded-md border bg-background p-2"
+              >
+                <option value="">All recordings</option>
+                {data.sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {s.id.slice(-6)}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
+          {data.conflict
+            ? (
+              <p role="alert">
+                Recordings overlap. Choose one recording above.
+              </p>
+            )
+            : !available
+            ? (
+              <p role="status">
+                No imported audio here. Check{" "}
+                <Link className="underline" to="/audio/pipeline">Pipeline</Link>
+                {" "}
+                or change the range.
+              </p>
+            )
+            : (
+              <>
+                {data.sources.length === 1 && (
+                  <p className="truncate text-sm text-muted-foreground">
+                    {data.sources[0].name}
+                  </p>
+                )}
+                {missing > 0 && (
+                  <details className="text-sm text-amber-700 dark:text-amber-300">
+                    <summary className="cursor-pointer">
+                      {duration(missing)} missing audio · filled with silence
+                    </summary>
+                    {data.gaps.map((r) => (
+                      <p key={r.start}>
+                        {zonedTimeInputValue(new Date(r.start), zone, "second")}
+                        {" "}
+                        – {zonedTimeInputValue(new Date(r.end), zone, "second")}
+                      </p>
+                    ))}
+                  </details>
+                )}
+                <MeetingBoundaryAudio ranges={ranges} source={source} />
+                {text && data.speakers && (
+                  <div className="space-y-1 text-sm">
+                    {data.speakers.count ? (
+                      <>
+                        <p>
+                          {data.speakers.count} speaker labels · {data.speakers.uncertain} uncertain · {data.speakers.unassigned} unassigned lines
+                        </p>
+                        <label className="flex items-center gap-2">
+                          <input type="checkbox" checked={includeConfirmedNames} disabled={!!busy}
+                            onChange={e => setIncludeConfirmedNames(e.target.checked)} />
+                          Include manually confirmed names
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Numbers are separate for each recording and run. Check the text and recap for personal details before sharing.
+                        </p>
+                      </>
+                    ) : (
+                      <p>No speaker labels yet. Check <Link className="underline" to="/jobs?type=diarization">diarization</Link> and refresh.</p>
+                    )}
+                  </div>
+                )}
+                {text
+                  ? (
+                    <details className="rounded-lg border p-3 text-sm">
+                      <summary className="cursor-pointer font-medium">
+                        Transcript · {text.trim().split("\n").length} lines
+                      </summary>
+                      <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap font-sans leading-6">{text}</pre>
+                    </details>
+                  )
+                  : (
+                    <p className="text-sm">
+                      No timed transcript in this selection. Check{" "}
+                      <Link className="underline" to="/audio/pipeline">
+                        transcription progress
+                      </Link>{" "}
+                      or download audio.
+                    </p>
+                  )}
+                {data.omitted > 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Skipped {data.omitted}{" "}
+                    sentence(s) at the edges without usable word timings.
+                  </p>
+                )}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="recap" className="text-sm font-medium">
+                      Recap
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!busy || !text}
+                      onClick={() => void perform("generate")}
+                    >
+                      <Wand2 />
+                      {busy === "generate"
+                        ? "Generating…"
+                        : recap
+                        ? "Regenerate"
+                        : "Generate"}
+                    </Button>
+                  </div>
+                  <Textarea
+                    id="recap"
+                    rows={6}
+                    maxLength={200000}
+                    placeholder="Add a recap or generate one from the selected transcript."
+                    value={recap}
+                    disabled={!!busy}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  {draft === undefined && recap && (
+                    <p className="text-xs text-muted-foreground">
+                      From saved summaries of complete conversations.
+                    </p>
+                  )}
+                  {text && (
+                    <div className="space-y-1">
+                      <ModelSelector
+                        value={model}
+                        onChange={setModel}
+                        providerValue={provider}
+                        onSelectWithProvider={(_, id) => setProvider(id)}
+                        disabled={!!busy}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Generate replaces the draft and sends the selected text
+                        to {provider
+                          ? "the chosen provider"
+                          : "configured providers, possibly including cloud services"}.
+                        Charges may apply.
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2 border-t pt-4">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={compact}
+                      onChange={(event) => setCompact(event.target.checked)}
+                      disabled={!!busy}
+                    />
+                    Smaller M4A for sharing
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      ≈{" "}
+                      {Math.ceil(durationMs(ranges) * (compact ? 3 : 6) / 1e6)}
+                      {" "}
+                      MB
+                    </span>
+                  </label>
+                  <Button
+                    className="w-full"
+                    disabled={!!busy || preview.isFetching}
+                    onClick={() => void perform("zip")}
+                  >
+                    {busy === "zip"
+                      ? <Loader2 className="animate-spin" />
+                      : <Download />}{" "}
+                    {busy === "zip" ? "Preparing ZIP…" : "Download ZIP"}
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground">
+                    M4A audio{text ? " · transcript TXT · subtitles SRT" : ""}
+                    {recap.trim() ? " · recap TXT" : " · no recap"}
+                  </p>
+                  {text && (
+                    <p className="text-center text-xs text-muted-foreground">
+                      Unzip and open index.html to search and play by timestamp.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!!busy}
+                      onClick={() => void perform("audio")}
+                    >
+                      {busy === "audio" ? "Preparing…" : "M4A only"}
+                    </Button>
+                    {text && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          download(
+                            new Blob([text], {
+                              type: "text/plain;charset=utf-8",
+                            }),
+                            `transcript_${stamp}.txt`,
+                          )}
+                      >
+                        Transcript only
+                      </Button>
+                    )}
+                    {ranges.length === 1 && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={() => void perform("wav")}
+                      >
+                        {busy === "wav" ? "Preparing…" : "Download WAV"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                {!source && (
+                  <details className="space-y-2 border-t pt-3 text-sm">
+                    <summary className="cursor-pointer font-medium">
+                      Save as one conversation
+                    </summary>
+                    <p className="text-muted-foreground">
+                      Creates a new card with these ranges and recap. Originals
+                      stay unchanged.
+                    </p>
+                    {saved
+                      ? (
+                        <Link className="underline" to={`/objects/${saved}`}>
+                          Open saved conversation
+                        </Link>
+                      )
+                      : (
+                        <>
+                          <Input
+                            value={title}
+                            aria-label="Conversation title"
+                            placeholder="Conversation title"
+                            onChange={(e) => setTitle(e.target.value)}
+                          />
+                          {!recap.trim() && (
+                            <p>Add a recap above before saving.</p>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!title.trim() || !recap.trim() || !!busy}
+                            onClick={() => void perform("save")}
+                          >
+                            Save conversation
+                          </Button>
+                        </>
+                      )}
+                  </details>
+                )}
+              </>
+            )}
+        </>
+      )}
+      {error && (
+        <p className="break-words text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
 
-          {startDate && endDate && endDate > startDate && (
-            <div className="text-sm text-muted-foreground">
-              Duration: {durationMinutes > 0
-                ? `${durationMinutes}m ${durationSecondsRemainder.toFixed(1)}s`
-                : `${durationSecondsRemainder.toFixed(2)}s`}
+export default function AudioExportPage() {
+  const [params] = useSearchParams();
+  const zone = resolveDefaultTimeZone(
+    useSettingsStore((s) => s.defaultTimeZone),
+  );
+  const [range, setRange] = useState<MeetingRange>(() => {
+    const start = Number(params.get("start")), end = Number(params.get("end"));
+    const now = Date.now();
+    return params.has("start") && Number.isFinite(+new Date(start)) &&
+        Number.isFinite(+new Date(end)) && end > start
+      ? { start, end }
+      : { start: now - 3600000, end: now };
+  });
+  const [selection, setSelection] = useState<string[] | null>(() =>
+    params.has("ids") ? params.get("ids")!.split(",") : null
+  );
+  const [source, setSource] = useState(params.get("original_id") ?? "");
+  const [busy, setBusy] = useState("");
+  const [search, setSearch] = useState("");
+  const [manual, setManual] = useState("");
+  const start = new Date(range.start), end = new Date(range.end);
+  function changeRange(start: Date, end: Date) {
+    setRange({ start: +start, end: +end });
+    if (selection) {
+      // Refining the edges must never silently switch to all audio.
+      setSelection(
+        selected.filter((item) =>
+          clipConversations([item], { start: +start, end: +end }).length
+        ).map((item) => String(item._id)),
+      );
+    }
+    setSearch("");
+  }
+  const catalog = useQuery({
+    queryKey: ["export-conversations", range],
+    queryFn: async () => {
+      const list = await api.callResource("mongo", {
+        action: "find",
+        collection: "objects",
+        query: {
+          isConversation: true,
+          timeRanges: {
+            $elemMatch: {
+              start: { $gte: new Date(+start - day), $lt: end },
+              end: { $gt: start },
+            },
+          },
+        },
+        options: {
+          projection: {
+            name: 1,
+            timeRanges: 1,
+            summary: 1,
+            "summaries.text": 1,
+            "summaries.starred": 1,
+            "summaries.exportRanges": 1,
+            "summaries.sourceRefs.coverageStart": 1,
+            "summaries.sourceRefs.coverageEnd": 1,
+          },
+          limit: 501,
+          maxTimeMS: 8000,
+        },
+      }) as Conversation[];
+      if (list.length > 500) {
+        throw new Error("More than 500 conversations. Narrow the date range.");
+      }
+      return list.filter((i) => clipConversations([i], range).length).sort((
+        a,
+        b,
+      ) => conversationRanges(a)[0].start - conversationRanges(b)[0].start);
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const items = catalog.data ?? [];
+  const selected = selection === null
+    ? items
+    : items.filter((i) => selection.includes(String(i._id)));
+  const valid = selection === null || selected.length === selection.length;
+  const ranges = selection === null
+    ? [range]
+    : valid
+    ? clipConversations(selected, range)
+    : [];
+  const filtered = items.filter((i) =>
+    i.name?.toLowerCase().includes(search.trim().toLowerCase()) ||
+    !search.trim()
+  );
+  const originalId = manual.trim() || source;
+  const now = new Date();
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <div className="flex items-center gap-3">
+        <SmartBackButton defaultPath="/audio" />
+        <h1 className="text-2xl font-semibold tracking-tight">
+          Export meeting
+        </h1>
+      </div>
+      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
+        <fieldset
+          disabled={!!busy}
+          className="min-w-0 space-y-4 rounded-xl border bg-card p-4"
+        >
+          <DateRangePicker
+            label="Audio range"
+            value={{ start, end }}
+            onChange={(v) => {
+              if (v.end) changeRange(v.start, v.end);
+            }}
+            precision="second"
+            showAudioTimeline
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => changeRange(new Date(+now - 2 * 3600000), now)}
+            >
+              Last 2 hours
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                changeRange(
+                  replaceZonedTime(now, "18:00:00", zone, "second")!,
+                  replaceZonedTime(now, "20:00:00", zone, "second")!,
+                )}
+            >
+              Today 18:00–20:00
+            </Button>
+            <Link
+              className="self-center text-xs text-primary underline"
+              to={`/timeline?start=${+start}&end=${+end}`}
+            >
+              Timeline
+            </Link>
+          </div>
+          <div className="flex gap-1 rounded-lg bg-muted p-1">
+            <Button
+              className="flex-1"
+              size="sm"
+              variant={selection === null ? "secondary" : "ghost"}
+              aria-pressed={selection === null}
+              onClick={() => setSelection(null)}
+            >
+              Full range
+            </Button>
+            <Button
+              className="flex-1"
+              size="sm"
+              variant={selection !== null ? "secondary" : "ghost"}
+              aria-pressed={selection !== null}
+              onClick={() => setSelection(selection ?? [])}
+            >
+              Selected only {selection?.length || ""}
+            </Button>
+          </div>
+          {catalog.isPending && <p>Finding conversations…</p>}
+          {catalog.error && (
+            <p role="alert" className="text-sm text-destructive">
+              {catalog.error.message}
+            </p>
+          )}
+          {catalog.data && !items.length && (
+            <p className="text-sm text-muted-foreground">
+              No conversations found. You can still export the full range if
+              audio is available.
+            </p>
+          )}
+          {!!items.length && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-medium">Conversations · {items.length}</h2>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setSelection(filtered.map((i) => String(i._id)))}
+                >
+                  Select visible
+                </Button>
+              </div>
+              <Input
+                aria-label="Find a conversation"
+                placeholder="Filter by title"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {selection === null
+                  ? "Check a conversation to export just its audio."
+                  : "Only checked clips are joined. Clips are trimmed to the chosen range."}
+              </p>
+              <div className="max-h-96 divide-y overflow-y-auto">
+                {filtered.map((item) => {
+                  const id = String(item._id);
+                  const clips = clipConversations([item], range);
+                  return (
+                    <label
+                      key={id}
+                      className="flex cursor-pointer items-start gap-3 py-2 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mt-1 size-4 shrink-0 accent-primary"
+                        checked={selection?.includes(id) ?? false}
+                        onChange={(e) =>
+                          setSelection(
+                            e.target.checked
+                              ? [...(selection ?? []), id]
+                              : selection!.filter((x) => x !== id),
+                          )}
+                      />
+                      <span className="break-words">
+                        {item.name || "Untitled"}
+                        <span className="block text-xs tabular-nums text-muted-foreground">
+                          {clips.map((c) =>
+                            [c.start, c.end].map((t) =>
+                              zonedTimeInputValue(new Date(t), zone, "second")
+                            ).join(" – ")
+                          ).join(", ")}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
           )}
-
-          <Separator />
-
-          <div className="space-y-2">
-            <Label htmlFor="originalId">Original Audio ID (Optional)</Label>
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">
+              Filter by original audio ID
+            </summary>
             <Input
-              id="originalId"
-              value={originalId}
-              onChange={(e) => setOriginalId(e.target.value)}
-              placeholder="MongoDB ObjectId of original audio file"
-              className="font-mono"
+              className="mt-2"
+              placeholder="Original audio ID"
+              aria-label="Original audio ID"
+              value={manual}
+              onChange={(e) => {
+                setSource("");
+                setManual(e.target.value);
+              }}
             />
-            <p className="text-sm text-muted-foreground">
-              Leave empty to export from all audio chunks in the time range
+          </details>
+        </fieldset>
+        {originalId && !ObjectId.isValid(originalId)
+          ? <p>Enter a valid original audio ID.</p>
+          : !valid
+          ? (
+            <p>
+              {catalog.isPending
+                ? "Loading selection…"
+                : "Some selected conversations are unavailable. Review the selection."}
             </p>
-          </div>
-        </div>
-
-        {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 rounded text-red-700 dark:text-red-300 text-sm">
-            {error}
-          </div>
-        )}
-
-        <div className="flex justify-end border-t pt-4">
-          <Button
-            onClick={handleDownload}
-            disabled={!startDate || !endDate || endDate <= startDate ||
-              downloading}
-          >
-            {downloading
-              ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Downloading...
-                </>
-              )
-              : (
-                <>
-                  <Download className="w-4 h-4 mr-2" />
-                  Download WAV
-                </>
-              )}
-          </Button>
-        </div>
+          )
+          : !ranges.length
+          ? <p>Select a conversation or use Full range.</p>
+          : durationMs(ranges) > maxMeetingMs || ranges.length > 200
+          ? <p>Select up to six hours and 200 clips for one export.</p>
+          : (
+            <Preview
+              key={JSON.stringify([ranges, selection, originalId])}
+              ranges={ranges}
+              items={selected}
+              busy={busy}
+              setBusy={setBusy}
+              refresh={() => void catalog.refetch()}
+              zone={zone}
+              source={originalId}
+              setSource={(id) => {
+                setManual("");
+                setSource(id);
+              }}
+            />
+          )}
       </div>
     </div>
   );
-};
-
-export default AudioExportPage;
+}

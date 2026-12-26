@@ -307,6 +307,22 @@ records identify the module and elapsed time. A failed, invalid or duplicate
 manifest aborts discovery before any workers are registered: startup must not
 reach `[READY]` with a partial registry. Failure logs identify the module and
 reason without copying arbitrary module output that could contain credentials.
+**Meeting exports.** The authenticated `POST /api/audio/meeting` endpoint takes
+half-open epoch-millisecond ranges. Request `preview` first and send its
+`revision` with `audio` or `zip` to detect changes since review. Mongo reads
+use the caller's permissions. The server decodes 10-second Opus chunks in
+batches, writes a temporary 16 kHz mono track under `/tmp` and encodes AAC.
+Subtitles use offsets in the assembled track. A cut through a segment keeps
+only fully contained timed words. Untimed crossing sentences are skipped and
+counted. Active turns are aligned to words from the same recording using
+`myceliasdk/word-alignment.ts`. The anonymous preview reads timing, source,
+run and cluster fields only. Set `includeConfirmedNames` consistently across
+preview and download to opt in to manual matches from `speaker-segments`.
+Uncertain assignments remain anonymous. The revision covers the selected
+mode and exported labels. Test with `cd backend && deno test -A app/lib/audio/meeting.test.ts`
+(requires FFmpeg with Opus and AAC support). The browser selection and download
+test is `frontend/e2e/meetingExport.spec.ts` and uses fictional data.
+
 An ordinary frontend `src/` edit uses HMR without a full restart. Editing
 `vite.config.ts` restarts Vite and can briefly return `502` until the next
 frontend `[READY]` record. A backend source edit restarts the Deno process and
@@ -1867,7 +1883,8 @@ processes before using the UI. Cross-host concurrency is not covered.
 
 Closing the window keeps the menu-bar process running; **Pause/Quit** stop new
 work. Automatic imports default off, with 1/5/15-minute intervals. Bridge login
-startup is not configured. Builds remain local ad-hoc signatures, not notarized
+startup is opt-in via a separate login item or LaunchAgent. Quit preserves the
+preference and Pause disables it. A failed run can retry on the next tick. Builds remain local ad-hoc signatures, not notarized
 apps. Readiness, source access, successful ingestion and downstream VAD/STT
 remain separately verified states. See the native guide for setup and tests.
 

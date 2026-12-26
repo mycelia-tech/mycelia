@@ -131,6 +131,17 @@ export default function AudioSourceFileDetailPage() {
           </div>
         </div>
 
+        {file?.ingested && file.start && file.duration > 0 && (
+          <Button asChild variant="outline" size="sm">
+            <Link
+              to={`/audio/export?start=${+new Date(file.start)}&end=${
+                +new Date(file.start) + Math.round(file.duration * 1000)
+              }&original_id=${id}`}
+            >
+              Export meeting
+            </Link>
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import {
   CalendarPlus,
   CircleOff,
+  Download,
   MapPin,
   MapPinned,
   Maximize2,
@@ -49,6 +50,11 @@ export function TimelineSelectionActions({
 
   return (
     <div role="group" aria-label="Selected time range actions" className="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-primary/25 bg-primary/5 p-2">
+      <Button asChild variant="outline" size="sm">
+        <Link to={`/audio/export?start=${startDate.getTime()}&end=${endDate.getTime()}`}>
+          <Download className="h-4 w-4" /> Export meeting
+        </Link>
+      </Button>
       <div className="flex flex-col items-center gap-1">
         <Tooltip>
           <TooltipTrigger asChild>

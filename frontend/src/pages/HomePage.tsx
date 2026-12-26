@@ -95,7 +95,7 @@ const sections: {
       { to: "/audio/record", label: "Record", icon: Mic },
       { to: "/audio/source_files", label: "Source Files", icon: FolderOpen },
       { to: "/transcript", label: "Raw Transcript", icon: FileText },
-      { to: "/audio/export", label: "Export", icon: Download },
+      { to: "/audio/export", label: "Export meeting", icon: Download },
       { to: "/audio/pipeline", label: "Pipeline", icon: Workflow },
     ],
   },

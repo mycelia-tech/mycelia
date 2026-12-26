@@ -1,3 +1,6 @@
+import { turnNumbers } from "@/lib/conversationSpeakers";
+import { listSpeakerTurns, turnMarginMs } from "@myceliasdk/word-alignment.ts";
+import { speakerLines, type Word } from "@/lib/asrTurns";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { callResource } from "@/lib/api";
@@ -30,6 +33,7 @@ import { VoiceProfileContextBar } from "@/components/voice/VoiceProfileContextBa
 import { withVoiceProfile } from "@/lib/voiceProfileNavigation";
 
 interface TranscriptSegment {
+  words?: Word[];
   start: number; // seconds from transcript start
   end: number; // seconds from transcript start
   text: string;
@@ -40,10 +44,16 @@ interface TranscriptionDoc {
   start: Date;
   end: Date;
   original: ObjectId;
+  original_id?: ObjectId;
+  text?: string;
   segments: TranscriptSegment[];
 }
 
 interface RenderSegment {
+  segment?: TranscriptSegment;
+  turnId?: unknown;
+  overlap?: boolean;
+  inferred?: boolean;
   original_id: ObjectId;
   time: Date;
   endTime: Date;
@@ -59,6 +69,7 @@ interface DiarizationDoc {
   original?: ObjectId;
   original_id?: ObjectId;
   speaker?: string;
+  runId?: string;
   embedding?: number[];
   matched_speaker?: {
     profile_id: unknown;
@@ -66,6 +77,7 @@ interface DiarizationDoc {
     similarity?: number;
   };
   speakerIdentity?: {
+    validity?: string;
     state?: "matched" | "rejected" | "uncertain" | "ambiguous";
     identityState?:
       | "identified"
@@ -175,13 +187,21 @@ const TranscriptPage = () => {
     () => buildSpeakerProfileDirectory(speakerProfiles),
     [speakerProfiles],
   );
-  const resolveDiarizationIdentity = (item: DiarizationDoc) =>
-    resolveSpeakerIdentityDisplay({
+  const resolveDiarizationIdentity = (item: DiarizationDoc) => {
+    if (item.speakerIdentity?.validity === "stale" && item.speakerIdentity.source !== "manual_projection") {
+      return {
+        ...resolveSpeakerIdentityDisplay({ profiles: speakerProfileDirectory }),
+        resolution: "uncertain" as const,
+        label: "Needs reclassification",
+      };
+    }
+    return resolveSpeakerIdentityDisplay({
       identity: item.speakerIdentity,
       legacyMatchedSpeaker: item.matched_speaker,
       profiles: speakerProfileDirectory,
       selectedProfileId,
     });
+  };
   const visibleProfiles = useMemo(() =>
     Array.from(new Map(
       diarizations.flatMap((item) => {
@@ -252,14 +272,13 @@ const TranscriptPage = () => {
     rangeStart: Date,
     rangeEnd: Date,
   ): Promise<DiarizationDoc[]> {
-    const result = await callResource("speaker-segments", {
-      action: "list",
-      start: rangeStart,
-      end: rangeEnd,
-      ...(selectedProfileId ? { selectedProfileId } : {}),
-      limit: 5000,
-    }) as { segments: DiarizationDoc[] };
-    return result.segments;
+    return await listSpeakerTurns<DiarizationDoc>(+rangeStart, +rangeEnd, async (start, end, limit) => {
+      const result = await callResource("speaker-segments", {
+        action: "list", start, end, limit, view: "timeline",
+        ...(selectedProfileId ? { selectedProfileId } : {}),
+      }) as { segments: DiarizationDoc[] };
+      return result.segments;
+    });
   }
 
   async function fetchSegmentsRange(
@@ -278,16 +297,23 @@ const TranscriptPage = () => {
 
     const rendered: RenderSegment[] = [];
     for (const doc of docs) {
-      for (const s of doc.segments || []) {
+      // A summary can also cite an older, text-only transcript. Show it only
+      // when the entire record falls inside the requested range.
+      const parts = doc.segments?.length ? doc.segments
+        : doc.text && doc.start >= rangeStart && doc.end <= rangeEnd
+        ? [{ text: doc.text, start: 0, end: (+doc.end - +doc.start) / 1000 }]
+        : [];
+      for (const s of parts) {
         const absStart = new Date(doc.start.getTime() + s.start * 1000);
         const absEnd = new Date(doc.start.getTime() + s.end * 1000);
         if (absEnd > rangeStart && absStart < rangeEnd) {
           rendered.push({
             time: absStart,
             endTime: absEnd,
+            segment: s,
             text: (s.text || "").replace(/\n/g, " "),
             transcriptStart: doc.start,
-            original_id: doc.original,
+            original_id: doc.original_id ?? doc.original,
             parent: doc,
           });
         }
@@ -397,6 +423,7 @@ const TranscriptPage = () => {
           start: 1,
           end: 1,
           original: 1,
+          original_id: 1,
           segments: 1,
           score: { $meta: "textScore" },
         },
@@ -447,9 +474,10 @@ const TranscriptPage = () => {
               time: absStart,
               endTime: absEnd,
               text: t,
+              segment: s,
               transcriptStart: doc.start,
               parent: doc,
-              original_id: doc.original,
+              original_id: doc.original_id ?? doc.original,
             });
           }
         }
@@ -475,7 +503,7 @@ const TranscriptPage = () => {
         ]);
         collected = segs;
         if (collected.length < 100) windowMs *= 2; // expand window
-        setDiarizations((prev) => [...diarizationsData, ...prev]);
+        setDiarizations((prev) => Array.from(new Map([...diarizationsData, ...prev].map(d => [normalizeObjectId(d._id), d])).values()));
       }
       if (collected.length === 0) return;
       const take = collected.slice(-100);
@@ -502,7 +530,7 @@ const TranscriptPage = () => {
         ]);
         collected = segs;
         if (collected.length < 100) windowMs *= 2; // expand window
-        setDiarizations((prev) => [...prev, ...diarizationsData]);
+        setDiarizations((prev) => Array.from(new Map([...prev, ...diarizationsData].map(d => [normalizeObjectId(d._id), d])).values()));
       }
       if (collected.length === 0) return;
       const take = collected.slice(0, 100);
@@ -705,6 +733,27 @@ const TranscriptPage = () => {
     selectedProfileId,
   ]);
 
+  const numbers = useMemo(() => turnNumbers(diarizations), [diarizations]);
+  const displaySegments = useMemo(() => (lastSearchedQ ? searchSegments : segments).flatMap((seg): RenderSegment[] => {
+    if (!seg.segment?.words?.length) return [seg];
+    const window = {
+      ...seg,
+      time: new Date(+seg.time - turnMarginMs),
+      endTime: new Date(+seg.endTime + turnMarginMs),
+    };
+    const nearby = diarizations.filter(d => diarizationOverlapsTranscript(d, window));
+    const lines = speakerLines(
+      normalizeObjectId(seg.original_id) ?? "", +seg.transcriptStart,
+      seg.segment, nearby,
+    );
+    if (!lines.length) return [seg];
+    return lines.map(line => ({
+      ...seg, text: line.text, turnId: line.turnId, overlap: line.overlap, inferred: line.inferred,
+      time: new Date(+seg.transcriptStart + line.start * 1000),
+      endTime: new Date(+seg.transcriptStart + line.end * 1000),
+    }));
+  }), [segments, searchSegments, lastSearchedQ, diarizations]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -727,13 +776,18 @@ const TranscriptPage = () => {
     );
   }
 
-  const visibleSegments = (lastSearchedQ ? searchSegments : segments).filter((segment) => {
+  const matchesTurn = (d: DiarizationDoc, seg: RenderSegment) =>
+    seg.inferred
+      ? seg.turnId != null && seg.turnId === d._id &&
+        normalizeObjectId(d.original_id ?? d.original) === normalizeObjectId(seg.original_id)
+      : diarizationOverlapsTranscript(d, seg) && (seg.turnId === undefined || seg.turnId === d._id);
+  const visibleSegments = displaySegments.filter((segment) => {
     if (
       identityFilter === "all" && profileFilter === "all" &&
       minConfidence === 0
     ) return true;
     return diarizations.some((diarization) => {
-      if (!diarizationOverlapsTranscript(diarization, segment)) {
+      if (!matchesTurn(diarization, segment)) {
         return false;
       }
       const display = resolveDiarizationIdentity(diarization);
@@ -957,11 +1011,7 @@ const TranscriptPage = () => {
                     )
                     : null;
 
-                  const diarizationsInSegment = !lastSearchedQ
-                    ? diarizations.filter((d) =>
-                      diarizationOverlapsTranscript(d, seg)
-                    )
-                    : [];
+                  const diarizationsInSegment = diarizations.filter(d => matchesTurn(d, seg));
                   const resolvedDiarizations = diarizationsInSegment.map(
                     (diarization) => ({
                       diarization,
@@ -1135,6 +1185,9 @@ const TranscriptPage = () => {
                                 </>
                               )}
                             </div>
+                            {Array.from(new Set(diarizationsInSegment.map(d => numbers.get(d)))).map(n =>
+                              n && <Badge key={n} variant="secondary">Speaker {n}</Badge>
+                            )}
                             {identifiedSpeakers.map(({
                               diarization,
                               display,
@@ -1143,7 +1196,10 @@ const TranscriptPage = () => {
                                 key={display.profile!.id}
                                 name={`${display.profile!.name}${
                                   display.profile!.archived ? " (archived)" : ""
-                                }`}
+                                } · ${diarization.speakerIdentity?.source === "manual_projection"
+                                  ? "confirmed" : diarization.speakerIdentity?.validity === "provisional"
+                                  ? "pilot" : diarization.speakerIdentity?.state || diarization.speakerIdentity?.resolution || diarization.speakerIdentity?.identityState
+                                  ? "auto" : "legacy suggestion"}`}
                                 similarity={display.score ?? undefined}
                                 color={display.profile!.color ||
                                   embeddingToColor(diarization.embedding) ||
@@ -1177,6 +1233,8 @@ const TranscriptPage = () => {
                             ))}
                           </div>
                           <div className="max-w-prose whitespace-pre-wrap break-words text-base leading-relaxed">
+                            {seg.inferred && <Badge variant="outline">Estimated alignment</Badge>}
+                            {seg.overlap && <Badge variant="outline">Multiple turns</Badge>}
                             {lastSearchedQ
                               ? renderHighlightedText(seg.text, lastSearchedQ)
                               : seg.text}

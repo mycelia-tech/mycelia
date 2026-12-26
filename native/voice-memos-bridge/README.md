@@ -58,10 +58,11 @@ unless you previously enabled automatic import.
 6. **Pause** stops new transfers and cancels active processing safely. A resumed
    scan reuses source IDs and already stored chunks. **Run in background** or
    closing the window keeps the menu-bar app running. **Quit** requests
-   cancellation and stops new work.
+   cancellation and stops new work until the next launch. **Pause** switches
+   off Automatic import. **Quit** preserves that preference.
 7. **Automatic import** (off by default, separate from the old copier preference)
    checks/imports every 1, 5 or 15 minutes while Bridge is running. macOS sleep is
-   allowed; Bridge login auto-start is not configured.
+   allowed. Starting at login is optional and requires separate setup.
 8. **Open pipeline** shows downstream VAD/transcription and the last successful
    import time. Its recent-import list uses the recording name even when Bridge
    retains no permanent source path. Bridge's own table and
@@ -72,6 +73,19 @@ unless you previously enabled automatic import.
    Encoding and saving are separate phases; `Opus chunks saved` appears only once
    encoding finishes. The overall batch bar weights encoding/saving approximately
    70/30 per recording, not an ETA for the whole library.
+
+### Starting at login
+
+The importer LaunchAgent starts the helper only. To start the installed Bridge
+in the menu bar, use a separate per-user login item or a RunAtLoad LaunchAgent
+with these program arguments:
+
+```bash
+/usr/bin/open -gj '/Applications/Mycelia Voice Memos Bridge.app' --args --background
+```
+
+This uses the saved selection and folder grant. It does not enable Automatic
+import by itself. Do not run another copy of Bridge or a legacy importer.
 
 ## Understanding a check
 
@@ -132,7 +146,8 @@ history, and source-presence labels are not written back to Mongo.
   per-record count is needed. Import-time UUID lookups retain their 100-key/
   1001-result bound and non-unique UUID index. Status polling reads
   in-memory state and disk capacity, **not Mongo counts**.
-- Transport/auth/disk failures pause unattended importing. A scan or successful
+- A failed run stops. With automatic import enabled the next scheduled
+  check rebuilds the inventory. Cached item errors still require review. A scan or successful
   upload alone is not successful ingestion: success requires acknowledged chunk
   writes and the source's completion update.
 

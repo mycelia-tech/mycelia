@@ -1,0 +1,68 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  clipConversations,
+  generateRecap,
+  meetingLink,
+  savedRecaps,
+} from "./meetingExport";
+import { api } from "./api";
+vi.mock("./api", () => ({ api: { callResource: vi.fn() } }));
+const times = [{ start: 1000, end: 2000 }, { start: 8000, end: 10000 }];
+const item = {
+  _id: "id",
+  name: "Meeting",
+  timeRanges: times.map((r) => ({
+    start: new Date(r.start),
+    end: new Date(r.end),
+  })),
+  summaries: [{ text: "Includes an unselected gap" }],
+};
+describe("Meeting export", () => {
+  it("opens every range, trims boundaries and omits summaries covering unselected speech", () => {
+    expect(meetingLink([item])).toBe(
+      "/audio/export?start=1000&end=10000&ids=id",
+    );
+    expect(clipConversations([item], { start: 1500, end: 9000 })).toEqual([{
+      start: 1500,
+      end: 2000,
+    }, { start: 8000, end: 9000 }]);
+    expect(savedRecaps([item], times)).toBe("");
+    const saved = {
+      ...item,
+      summaries: [{ text: "Selected only", exportRanges: times }],
+    };
+    expect(savedRecaps([saved], times)).toBe("Meeting\nSelected only");
+    expect(savedRecaps([saved], [times[1]])).toBe("");
+  });
+  it("uses the starred summary and checks coverage metadata", () => {
+    const single = {
+      ...item,
+      timeRanges: item.timeRanges.slice(0, 1),
+      summaries: [{ text: "Starred", starred: true }, { text: "Latest" }],
+    };
+    expect(savedRecaps([single], times)).toBe("Meeting\nStarred");
+    expect(
+      savedRecaps([{
+        ...single,
+        summaries: [{
+          text: "Too broad",
+          sourceRefs: {
+            coverageStart: new Date(1000).toISOString(),
+            coverageEnd: new Date(3000).toISOString(),
+          },
+        }],
+      }], times),
+    ).toBe("");
+  });
+  it("summarizes longer selections in sections and returns a single recap", async () => {
+    const call = vi.mocked(api.callResource);
+    call.mockResolvedValueOnce({ choices: [{ message: { content: "A" } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: "B" } }] })
+      .mockResolvedValueOnce({
+        choices: [{ message: { content: "Combined" } }],
+      });
+    expect(await generateRecap("x".repeat(16000) + "\n" + "y".repeat(16000)))
+      .toBe("Combined");
+    expect(call.mock.lastCall?.[1].messages[1].content).toBe("A\n\nB");
+  });
+});

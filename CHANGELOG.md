@@ -1,5 +1,25 @@
 # Changelog
 
+## v2026.12.27-rc.1
+
+### Meeting export and playback
+
+- Choose an interval on Timeline, select several Conversations or start from a source recording. Preview the edges and review missing audio. Selected clips play in chronological order without the breaks between them. Within a clip, missing audio becomes silence.
+- Download M4A audio or a ZIP with the available transcript, subtitles, searchable offline player and optional recap. Choose compact audio for a smaller attachment. Generating a recap sends text to the configured model, which can be a cloud service. Review the contents before sharing.
+- Save selected intervals and a recap as a separate conversation. Switch clips in its player without changing the originals. Short conversations use browser playback.
+- See numbered speakers in raw transcripts, conversations and exports after diarization. Numbers are local to a recording and processing run. Confirmed speaker names require a separate opt-in for export. Spoken or written names may still appear in the content.
+
+### Voice Memos Bridge on macOS
+
+- Quitting preserves the automatic import preference. Pausing disables it. A failed check no longer turns off future scheduled checks. Automatic import stays off until enabled.
+- Launch the app with `--background` to keep it in the menu bar. [Login setup](https://github.com/mycelia-tech/mycelia/blob/v2026.12.27-rc.1/native/voice-memos-bridge/README.md#starting-at-login) is optional and separate from the importer helper.
+
+### Upgrade
+
+This source prerelease adds no database migration. Update the frontend and backend together. The backend needs FFmpeg with Opus and AAC and temporary disk space for decoded audio. Rebuild the native Bridge separately if used. Check its saved automatic import setting before relaunching. Keep the previous revision and a backup for rollback.
+
+[Full comparison](https://github.com/mycelia-tech/mycelia/compare/v2026.12.26-rc.1...v2026.12.27-rc.1)
+
 ## v2026.12.26-rc.1
 
 ### Telegram Archive and speaker search

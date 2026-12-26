@@ -1,6 +1,14 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { normalizeObjectId } from "@/lib/diarization";
+import { buildSpeakerProfileDirectory } from "@/lib/speakerIdentityDisplay";
+import { loadVoiceProfiles, voiceIdentityKeys } from "@/lib/voiceIdentity";
+import { speakerLines, type Word } from "@/lib/asrTurns";
+import { turnMarginMs } from "@myceliasdk/word-alignment.ts";
+import { turnNumbers, conversationTurnLabel, overlappingSpeakerTurns, loadConversationTurns, loadConversationCoverage, conversationProcessingStatus } from "@/lib/conversationSpeakers";
+import { hasActiveDiarizationCoverage } from "@/lib/diarizationCoverage";
 import { Link } from "react-router-dom";
-import { Play, FileText, Link2, Link2Off, Volume2, Calendar } from "lucide-react";
+import { Pause, Play, FileText, Link2, Link2Off, Volume2, Calendar } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -15,11 +23,16 @@ import {
 import { callResource } from "@/lib/api";
 import { PlayPauseButton } from "@/modules/audio/PlayPauseButton";
 import { useAudioPlayer } from "@/modules/audio/player";
+import {
+  SHORT_CONVERSATION_MS,
+  useShortConversationAudio,
+} from "@/modules/audio/useShortConversationAudio";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { formatTime } from "@/lib/formatTime";
 import { cn } from "@/lib/utils";
 
 interface ObjectPlayerTranscriptProps {
+  showSpeakers?: boolean;
   timeRange: { start: Date | string; end?: Date | string | null };
   /** Fixed height in pixels (deprecated, use minHeight/maxHeight) */
   height?: number;
@@ -30,12 +43,15 @@ interface ObjectPlayerTranscriptProps {
 }
 
 interface TranscriptSegment {
+  words?: Word[];
   start: number;
   end: number;
   text: string;
 }
 
 interface TranscriptionDoc {
+  original?: unknown;
+  original_id?: unknown;
   _id: unknown;
   start: Date;
   end: Date;
@@ -43,6 +59,12 @@ interface TranscriptionDoc {
 }
 
 interface RenderSegment {
+  segment: TranscriptSegment;
+  base: number;
+  turnId?: unknown;
+  inferred?: boolean;
+  overlap?: boolean;
+  source: string | null;
   time: Date;
   endTime: Date;
   text: string;
@@ -167,14 +189,19 @@ function WaveformDisplay({ segments, startDate, endDate, currentDate, onSeek }: 
   );
 }
 
-export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, maxHeight = 600 }: ObjectPlayerTranscriptProps) {
+export function ObjectPlayerTranscript({ showSpeakers = false, timeRange, height, minHeight = 300, maxHeight = 600 }: ObjectPlayerTranscriptProps) {
   // Audio player state
-  const { currentDate, resetDate, setIsPlaying, isPlaying } = useAudioPlayer();
+  const {
+    currentDate: streamDate,
+    resetDate,
+    setIsPlaying,
+    isPlaying: isStreaming,
+  } = useAudioPlayer();
   const { volume, setVolume, playbackRate, setPlaybackRate, timeFormat } = useSettingsStore();
   const prevStartTimeRef = useRef<number | null>(null);
 
   // Transcript state
-  const [segments, setSegments] = useState<RenderSegment[]>([]);
+  const [rawSegments, setSegments] = useState<RenderSegment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncEnabled, setSyncEnabled] = useState(true);
@@ -199,27 +226,96 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
     return new Date(startDate.getTime() + 60 * 60 * 1000);
   }, [timeRange.end, startDate]);
 
+  const profiles = useQuery({
+    queryKey: voiceIdentityKeys.profiles, queryFn: loadVoiceProfiles, enabled: showSpeakers,
+    staleTime: 30_000,
+  });
+  const directory = useMemo(() => buildSpeakerProfileDirectory(profiles.data ?? []), [profiles.data]);
+  const primaryId = normalizeObjectId(profiles.data?.find((profile) => profile.is_primary)?._id);
+  const turns = useQuery({
+    queryKey: ["conversation-speaker-turns", +startDate, +endDate],
+    enabled: showSpeakers && startDate < endDate,
+    queryFn: () => loadConversationTurns(startDate, endDate),
+  });
+  const visibleTurns = useMemo(() => turns.data ?? [], [turns.data]);
+  const numbers = useMemo(() => turnNumbers(visibleTurns), [visibleTurns]);
+  const labelFor = useCallback((turn: typeof visibleTurns[number]) =>
+    conversationTurnLabel(turn, directory, primaryId, numbers.get(turn)), [numbers, directory, primaryId]);
+  const segments = useMemo(() => {
+    if (!showSpeakers || !visibleTurns.length) return rawSegments;
+    return rawSegments.flatMap((seg): RenderSegment[] => {
+      if (!seg.source || !seg.segment.words?.length) return [seg];
+      const nearby = overlappingSpeakerTurns(visibleTurns, seg.source,
+        new Date(+seg.time - turnMarginMs), new Date(+seg.endTime + turnMarginMs));
+      const lines = speakerLines(seg.source, seg.base, seg.segment, nearby);
+      if (!lines.length) return [seg];
+      return lines.map(line => ({
+        ...seg, text: line.text.trim(), turnId: line.turnId, inferred: line.inferred, overlap: line.overlap,
+        time: new Date(seg.base + line.start * 1000), endTime: new Date(seg.base + line.end * 1000),
+      })).filter(line => line.endTime > startDate && line.time < endDate);
+    });
+  }, [rawSegments, visibleTurns, showSpeakers, startDate, endDate]);
+  const speakersBySegment = useMemo(() => {
+    if (!showSpeakers || !visibleTurns.length) return [];
+    return segments.map((segment) => {
+      const overlapping = segment.turnId === undefined
+        ? overlappingSpeakerTurns(visibleTurns, segment.source, segment.time, segment.endTime)
+        : visibleTurns.filter(turn => turn._id === segment.turnId);
+      return Array.from(new Map(overlapping.map((turn) => [
+        labelFor(turn), turn,
+      ] as const)));
+    });
+  }, [segments, visibleTurns, showSpeakers, labelFor]);
+  const coverage = useQuery({
+    queryKey: ["diarization-coverage", +startDate, +endDate, 86_400_000],
+    enabled: showSpeakers && startDate < endDate,
+    queryFn: () => loadConversationCoverage(startDate, endDate),
+    refetchInterval: (query) => hasActiveDiarizationCoverage(query.state.data) ||
+      query.state.data?.buckets.some((bucket) => (bucket.counts.pending ?? 0) > 0) ? 15_000 : false,
+  });
+  const processingStatus = coverage.data && conversationProcessingStatus(coverage.data);
+  const previousStatus = useRef<string | undefined>(undefined);
+  const refreshTurns = turns.refetch;
+  useEffect(() => {
+    if (processingStatus !== undefined && previousStatus.current !== undefined &&
+        previousStatus.current !== processingStatus) void refreshTurns();
+    previousStatus.current = processingStatus;
+  }, [processingStatus, refreshTurns]);
+
+  const duration = endDate.getTime() - startDate.getTime();
+  const useNativeAudio = !!timeRange.end && duration > 0 &&
+    duration <= SHORT_CONVERSATION_MS;
+  const shortAudio = useShortConversationAudio(
+    useNativeAudio, startDate.getTime(), endDate.getTime(), volume, playbackRate,
+  );
+  const currentDate = useNativeAudio
+    ? new Date(startDate.getTime() + shortAudio.seconds * 1000)
+    : streamDate;
+  const seek = useNativeAudio ? shortAudio.seek : resetDate;
+  const isPlaying = useNativeAudio ? shortAudio.playing : isStreaming;
+
   // Initialize player to start of time range
   useEffect(() => {
     const startTime = startDate.getTime();
-    if (prevStartTimeRef.current !== startTime) {
+    if (!useNativeAudio && prevStartTimeRef.current !== startTime) {
       resetDate(startDate);
       prevStartTimeRef.current = startTime;
     }
-  }, [startDate, resetDate]);
+  }, [startDate, resetDate, useNativeAudio]);
 
   // Stop playback when currentDate reaches endDate
   useEffect(() => {
-    if (!isPlaying || !currentDate) return;
+    if (useNativeAudio || !isStreaming || !streamDate) return;
 
-    if (currentDate.getTime() >= endDate.getTime()) {
+    if (streamDate.getTime() >= endDate.getTime()) {
       setIsPlaying(false);
       resetDate(endDate);
     }
-  }, [currentDate, endDate, isPlaying, setIsPlaying, resetDate]);
+  }, [streamDate, endDate, isStreaming, setIsPlaying, resetDate, useNativeAudio]);
 
   // Fetch transcripts
   useEffect(() => {
+    let current = true;
     async function fetchTranscripts() {
       setLoading(true);
       setError(null);
@@ -232,7 +328,7 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
             start: { $lt: endDate },
             end: { $gt: startDate },
           },
-          options: { sort: { start: 1 }, limit: 500 },
+          options: { sort: { start: 1 }, limit: 5000 },
         });
 
         const rendered: RenderSegment[] = [];
@@ -242,6 +338,8 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
             const absEnd = new Date(new Date(doc.start).getTime() + s.end * 1000);
             if (absEnd > startDate && absStart < endDate) {
               rendered.push({
+                segment: s, base: +new Date(doc.start),
+                source: normalizeObjectId(doc.original_id ?? doc.original),
                 time: absStart,
                 endTime: absEnd,
                 text: (s.text || "").replace(/\n/g, " ").trim(),
@@ -251,15 +349,16 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
         }
 
         rendered.sort((a, b) => a.time.getTime() - b.time.getTime());
-        setSegments(rendered);
+        if (current) setSegments(rendered);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to fetch transcripts");
+        if (current) setError(err instanceof Error ? err.message : "Failed to fetch transcripts");
       } finally {
-        setLoading(false);
+        if (current) setLoading(false);
       }
     }
 
     fetchTranscripts();
+    return () => { current = false; };
   }, [startDate, endDate]);
 
   // Find current segment
@@ -321,8 +420,9 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
   }, []);
 
   const handlePlayFromSegment = (segmentTime: Date) => {
-    resetDate(segmentTime);
-    setIsPlaying(true);
+    seek(segmentTime);
+    if (useNativeAudio) shortAudio.play();
+    else setIsPlaying(true);
     setUserScrolling(false); // Re-enable sync when user clicks a segment
     lastScrolledIndex.current = -1; // Reset to force scroll
   };
@@ -380,7 +480,7 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
     const percentage = clickX / rect.width;
     const duration = endDate.getTime() - startDate.getTime();
     const targetTime = new Date(startDate.getTime() + duration * percentage);
-    resetDate(targetTime);
+    seek(targetTime);
   };
 
   // Format segment duration
@@ -408,13 +508,25 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
             startDate={startDate}
             endDate={endDate}
             currentDate={currentDate}
-            onSeek={resetDate}
+            onSeek={seek}
           />
         )}
 
         <div className="flex flex-wrap items-center gap-4">
           {/* Play button */}
-          <PlayPauseButton />
+          {useNativeAudio ? (
+            <>
+              <audio {...shortAudio.playerProps} />
+              <Button
+                aria-label={shortAudio.playing ? "Pause playback" : "Start playback"}
+                disabled={!shortAudio.ready}
+                onClick={shortAudio.toggle}
+              >
+                {shortAudio.playing ? <Pause /> : <Play />}
+              </Button>
+              {shortAudio.error && <span role="alert">{shortAudio.error}</span>}
+            </>
+          ) : <PlayPauseButton />}
 
           {/* Progress bar section */}
           <div className="flex-1 min-w-[200px]">
@@ -467,10 +579,10 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
           <div className="flex items-center gap-2 min-w-[120px]">
             <Volume2 className="w-4 h-4 text-muted-foreground flex-shrink-0" />
             <Slider
-              value={[volume]}
+              value={[useNativeAudio ? Math.min(volume, 1) : volume]}
               onValueChange={handleVolumeChange}
               min={0}
-              max={2}
+              max={useNativeAudio ? 1 : 2}
               step={0.01}
               className="flex-1"
             />
@@ -493,6 +605,25 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
           </Button>
         </div>
       </div>
+
+      {showSpeakers && (
+        <div className="border-b px-4 py-2 text-xs">
+          {processingStatus && <div className="text-muted-foreground">{processingStatus}</div>}
+          {coverage.isError && <button type="button" className="block" onClick={() => void coverage.refetch()}>Processing status unavailable · Retry</button>}
+          {turns.isError ? <button type="button" onClick={() => void turns.refetch()}>Speaker lookup failed · Retry</button>
+            : turns.isLoading ? "Loading speakers…"
+            : !visibleTurns.length ? "No speaker intervals in this time range"
+            : <details>
+                <summary className="cursor-pointer font-medium">Speaker turns · {visibleTurns.length}</summary>
+                <div className="mt-2 grid max-h-32 gap-1 overflow-auto">
+                  {visibleTurns.map((turn) => <Link key={normalizeObjectId(turn._id)} className="hover:underline"
+                    to={`/diarizations/${normalizeObjectId(turn._id)}`}>
+                    {formatTime(new Date(turn.start), timeFormat)} · {labelFor(turn)}
+                  </Link>)}
+                </div>
+              </details>}
+        </div>
+      )}
 
       {/* Transcript Header */}
       <div className="flex-shrink-0 flex items-center justify-between px-4 py-2 border-b">
@@ -577,13 +708,19 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-0.5">
+                      <div className="flex flex-wrap items-center gap-2 mb-0.5">
                         <span className={cn(
                           "text-xs font-mono",
                           isCurrentSegment ? "text-primary font-medium" : "text-muted-foreground"
                         )}>
                           {formatTime(seg.time, timeFormat)}
                         </span>
+                        {seg.inferred && <span className="text-xs">Estimated alignment</span>}
+                        {seg.overlap && <span className="text-xs">Multiple turns</span>}
+                        {speakersBySegment[idx]?.map(([label, turn]) => (
+                          <Link key={label} className="text-xs font-medium hover:underline" onClick={(e) => e.stopPropagation()}
+                            to={`/diarizations/${normalizeObjectId(turn._id)}`}>{label}</Link>
+                        ))}
                         <span className="text-xs text-muted-foreground/60">
                           ({formatDuration(seg.time, seg.endTime)})
                         </span>

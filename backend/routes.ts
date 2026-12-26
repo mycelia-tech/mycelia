@@ -21,6 +21,7 @@ import {
   apiLocationImportsConfirmHandler,
 } from "@/routes/api.location.imports.ts";
 import { apiMediaImportsAnalyzeHandler } from "@/routes/api.media.imports.ts";
+import { meetingHandler } from "@/routes/api.audio.meeting.ts";
 import { apiAudioWavHandler } from "@/routes/api.audio.wav.ts";
 import { mcpGetHandler, mcpPostHandler } from "@/routes/mcp.ts";
 import { llmChatCompletionsHandler } from "@/routes/llm.chat.completions.ts";
@@ -100,6 +101,7 @@ export function registerRoutes(app: Express): void {
       apiAudioUploadHandler,
     ),
   );
+  app.post("/api/audio/meeting", asyncHandler(meetingHandler));
   app.get("/api/audio/wav", apiAudioWavHandler);
   app.post(
     "/api/location/upload",

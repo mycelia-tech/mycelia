@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PersonVoices } from "@/modules/speakers/VoicePerson";
 import { PersonTelegram } from "@/components/PersonTelegram";
+import { meetingLink } from "@/lib/meetingExport";
 import {
   Link,
   useNavigate,
@@ -399,6 +400,8 @@ const ObjectDetailPage = () => {
 
   // State for summary details dialog
   const [selectedSummary, setSelectedSummary] = useState<any | null>(null);
+  const [playbackRange, setPlaybackRange] = useState(0);
+  useEffect(() => setPlaybackRange(0), [id]);
   const selectedSummarySource = selectedSummary?.sourceRefs;
   const selectedSummaryStart = selectedSummarySource
     ? new Date(selectedSummarySource.coverageStart).getTime()
@@ -706,6 +709,11 @@ const ObjectDetailPage = () => {
               </Button>
             )}
 
+            {object.isConversation && hasTimeRanges && (
+              <Button asChild variant="outline" size="sm">
+                <Link to={meetingLink([object])}>Export meeting</Link>
+              </Button>
+            )}
             {canMergeSplit && (
               <>
                 <Button
@@ -843,11 +851,29 @@ const ObjectDetailPage = () => {
           />
 
           {/* Player + Transcript - flexible height, expands for long content */}
-          <ObjectPlayerTranscript
-            timeRange={object.timeRanges[0]}
-            minHeight={400}
-            maxHeight={800}
-          />
+          <div className="min-w-0 space-y-2">
+            {object.isConversation && object.timeRanges.length > 1 && (
+              <select
+                aria-label="Conversation clip"
+                className="w-full rounded-md border bg-background p-2 text-sm"
+                value={playbackRange}
+                onChange={(event) => setPlaybackRange(Number(event.target.value))}
+              >
+                {object.timeRanges.map((range: { start: Date }, index: number) => (
+                  <option key={index} value={index}>
+                    Clip {index + 1} · {formatTime(new Date(range.start), "gregorian-local-natural")}
+                  </option>
+                ))}
+              </select>
+            )}
+            <ObjectPlayerTranscript
+              key={playbackRange}
+              showSpeakers={Boolean(object.isConversation)}
+              timeRange={object.timeRanges[playbackRange] ?? object.timeRanges[0]}
+              minHeight={400}
+              maxHeight={800}
+            />
+          </div>
         </div>
       )}
 

@@ -79,8 +79,13 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       Task { @MainActor in self?.tick() }
     }
     if automatic.state == .on { nextCheck = Date().addingTimeInterval(10) }
+    updateActivity()
     tick()
-    showWindow()
+    if CommandLine.arguments.contains("--background") {
+      hideWindow()
+    } else {
+      showWindow()
+    }
   }
   private func label(_ text: String, size: CGFloat = 13, weight: NSFont.Weight = .regular)
     -> NSTextField
@@ -224,7 +229,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       "No permanent audio copies. Only one temporary recording + Opus chunks; removed after processing.",
       size: 12)
     let footer = label(
-      "Close window = keep importing in the menu bar. Pause = stop safely. Quit = stop new work.\nSource stays read-only. Mycelia stores the audio; VAD and transcription continue in Pipeline. Login auto-start for Bridge is not configured.",
+      "Close window = keep importing in the menu bar. Pause = turn off automatic import. Quit = stop until next launch.\nSource stays read-only. Mycelia stores the audio; VAD and transcription continue in Pipeline.",
       size: 12)
     footer.textColor = .secondaryLabelColor
     let stack = NSStackView(views: [
@@ -396,6 +401,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
   private func begin(importAudio: Bool, retryErrors: Bool = false) {
     guard !working, !choosingSource else { return }
+    guard !pendingQuit else { return }
     working = true
     nextCheck = nil
     cancellation = ImportCancellation()
@@ -418,7 +424,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         activeJob = nil
         progress.stopAnimation(nil)
         progress.isIndeterminate = false
-        nextCheck = automatic.state == .on ? Date().addingTimeInterval(interval) : nil
+        nextCheck = automatic.state == .on && !pendingQuit ? Date().addingTimeInterval(interval) : nil
         updateSummary()
         updateActivity()
         if pendingQuit { NSApp.reply(toApplicationShouldTerminate: true) }
@@ -608,8 +614,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           stop.isCancelled
             ? "No new recordings will be sent. Saved audio remains in Mycelia. Scan again to resume."
             : error.localizedDescription)
-        automatic.state = .off
-        preferences.set(false, forKey: "directAutomaticImport")
+        // A failed run is not a user opt-out. Each new run rechecks the inventory.
       }
     }
   }
@@ -620,9 +625,12 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     return connection
   }
   @objc private func pause() {
-    cancellation.cancel()
     automatic.state = .off
-    preferences.set(false, forKey: "directAutomaticImport")
+    changeAutomatic()
+    stopCurrentRun()
+  }
+  private func stopCurrentRun() {
+    cancellation.cancel()
     nextCheck = nil
     setState(
       working ? "Pausing safely…" : "Import paused",
@@ -779,9 +787,9 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     return true
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    pause()
-    guard working else { return .terminateNow }
     pendingQuit = true
+    stopCurrentRun()
+    guard working else { return .terminateNow }
     return .terminateLater
   }
 }

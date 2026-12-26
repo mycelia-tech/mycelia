@@ -198,7 +198,10 @@ export const AudioPlayer: React.FC = () => {
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
 
-      if (event.code !== "Space" || event.repeat || isTyping) return;
+      const isButton = target instanceof HTMLElement &&
+        target.closest('button, [role="button"]') !== null;
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat ||
+        isTyping || isButton) return;
 
       event.preventDefault();
       toggleIsPlaying();

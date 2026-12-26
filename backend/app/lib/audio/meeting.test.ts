@@ -1,0 +1,250 @@
+import { expect } from "@std/expect";
+import { strFromU8, unzipSync } from "fflate";
+import { mergeRanges } from "@myceliasdk/meeting.ts";
+import { meetingText, meetingZip, planAudio } from "./meeting.ts";
+import { encodeMeeting } from "./meeting-audio.ts";
+
+Deno.test("Overlapping and touching selections count once without spanning exclusions", () => {
+  const ranges = [{ start: 3000, end: 5000 }, { start: 0, end: 1000 }, {
+    start: 1000,
+    end: 2000,
+  }, { start: 4000, end: 6000 }];
+  expect(mergeRanges(ranges)).toEqual([{ start: 0, end: 2000 }, {
+    start: 3000,
+    end: 6000,
+  }]);
+  expect(ranges[0].end).toBe(5000);
+  expect(() => mergeRanges([{ start: 10, end: 10 }])).toThrow();
+});
+
+Deno.test("Clipping a transcript uses only whole words within cuts and rebases subtitles", () => {
+  const docs = [{
+    start: new Date(1000),
+    end: new Date(16000),
+    segments: [
+      {
+        start: 0,
+        end: 3,
+        text: "outside hello world",
+        words: [
+          { start: 0, end: 1, word: "outside" },
+          { start: 1, end: 2, word: "hello" },
+          { start: 2, end: 3, word: "world" },
+        ],
+      },
+      { start: 2, end: 4, text: "boundary without timing" },
+      { start: 3, end: 5, text: "excluded" },
+      { start: 10, end: 12, text: "again" },
+      { start: 12, end: 15, text: "next conversation" },
+    ],
+  }];
+  const result = meetingText(docs, [{ start: 2000, end: 4000 }, {
+    start: 11000,
+    end: 13000,
+  }]);
+  expect(result.transcript).toBe("[00:00:00] hello world\n[00:00:02] again\n");
+  expect(result.omitted).toBe(1);
+  expect(result.srt).toContain("00:00:02,000 --> 00:00:04,000\nagain");
+  const files = unzipSync(meetingZip(new Uint8Array([1, 2]), result, "Рекап"));
+  expect(Object.keys(files)).toEqual([
+    "meeting.m4a",
+    "transcript.txt",
+    "meeting.srt",
+    "index.html",
+    "recap.txt",
+  ]);
+  expect(strFromU8(files["recap.txt"])).toBe("Рекап\n");
+  expect(strFromU8(files["transcript.txt"])).toBe(result.transcript);
+  const html = strFromU8(files["index.html"]);
+  expect(html).toContain('data-time="2"');
+  expect(html).not.toContain("outside");
+  const escaped = unzipSync(
+    meetingZip(new Uint8Array([0]), result, "</article><script>bad()</script>"),
+  );
+  expect(strFromU8(escaped["index.html"])).toContain(
+    "&lt;script&gt;bad()&lt;/script&gt;",
+  );
+  expect(
+    Object.keys(
+      unzipSync(meetingZip(new Uint8Array([1]), meetingText([], []), "")),
+    ),
+  ).toEqual(["meeting.m4a"]);
+});
+
+Deno.test("Within-range gaps stay silent, disjoint cuts skip the interval, overlapping sources require a choice", () => {
+  const parts = [{ id: "a", source: "A", start: 0, end: 10000 }, {
+    id: "b",
+    source: "B",
+    start: 12500,
+    end: 20500,
+  }];
+  const plan = planAudio(parts, [{ start: 500, end: 1000 }, {
+    start: 8000,
+    end: 13000,
+  }]);
+  expect(plan.duration).toBe(5500);
+  expect(plan.conflict).toBe(false);
+  expect(plan.gaps).toEqual([{ start: 10000, end: 12500 }]);
+  expect(plan.clips).toEqual([{ id: "a", skip: 500, at: 0, length: 500 }, {
+    id: "a",
+    skip: 8000,
+    at: 500,
+    length: 2000,
+  }, { id: "b", skip: 0, at: 5000, length: 500 }]);
+  parts[1].start = 9500;
+  expect(planAudio(parts, [{ start: 5000, end: 13000 }]).conflict).toBe(true);
+});
+
+Deno.test("AAC contains only chosen tones and silence at the right offsets", async () => {
+  async function ffmpeg(args: string[]) {
+    const out = await new Deno.Command("ffmpeg", {
+      args: ["-v", "error", ...args],
+    }).output();
+    if (!out.success) throw new Error(new TextDecoder().decode(out.stderr));
+    return out.stdout;
+  }
+  const data = await ffmpeg([
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:duration=2",
+    "-af",
+    "volume=0:enable='between(t,1,2)'",
+    "-c:a",
+    "libopus",
+    "-f",
+    "ogg",
+    "pipe:1",
+  ]);
+  const plan = planAudio([{ id: "a", source: "A", start: 0, end: 2000 }], [{
+    start: 1250,
+    end: 1750,
+  }, { start: 1800, end: 2500 }]);
+  const audio = await encodeMeeting(plan, () => Promise.resolve([data]));
+  const dir = await Deno.makeTempDir();
+  try {
+    const file = dir + "/output.m4a";
+    await Deno.writeFile(file, audio);
+    const samples = await ffmpeg(["-i", file, "-f", "s16le", "pipe:1"]);
+    expect(Math.abs(samples.length / 32000 - 1.2)).toBeLessThan(0.07);
+    expect(samples.every((x) => x === 0)).toBe(true);
+    const joined = await encodeMeeting(
+      planAudio([{ id: "a", source: "A", start: 0, end: 2000 }], [{
+        start: 0,
+        end: 500,
+      }, { start: 1200, end: 1700 }]),
+      () => Promise.resolve([data]),
+    );
+    await Deno.writeFile(file, joined);
+    const joinedSamples = await ffmpeg(["-i", file, "-f", "s16le", "pipe:1"]);
+    expect(joinedSamples.slice(2000, 12000).some((x) => x > 0)).toBe(true);
+    expect(joinedSamples.slice(22000).every((x) => x === 0)).toBe(true);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("Local numbers stay distinct by run and recording, names require opt-in and clean alignment", () => {
+  const segment = {
+    start: 0,
+    end: 2,
+    text: "Hi. Yes!",
+    words: [{ start: 0, end: 1, word: "Hi." }, {
+      start: 1,
+      end: 2,
+      word: " Yes!",
+    }],
+  };
+  const docs = ["a", "b"].map((original, i) => ({
+    original,
+    start: new Date(i * 3000),
+    end: new Date(i * 3000 + 2000),
+    segments: [segment],
+  }));
+  const turns = docs.flatMap((doc, i) =>
+    [0, 1].map((j) => ({
+      source: doc.original,
+      runId: "run" + j,
+      speaker: "SPEAKER_00",
+      start: i * 3000 + j * 1000,
+      end: i * 3000 + j * 1000 + 1000,
+      confirmedName: "Private <Name>",
+    }))
+  );
+  const ranges = [{ start: 0, end: 2000 }, { start: 3000, end: 5000 }];
+  const data = meetingText(docs, ranges, turns);
+  expect(data.rows.map((r) => r.label)).toEqual([
+    "Speaker 1",
+    "Speaker 2",
+    "Speaker 3",
+    "Speaker 4",
+  ]);
+  expect(data.transcript).toContain("[00:00:02] Speaker 3 — Hi.");
+  expect(data.srt).toContain("00:00:01,000 --> 00:00:02,000\nSpeaker 2 — Yes!");
+  expect(JSON.stringify(data)).not.toContain("Private");
+  const zip = unzipSync(meetingZip(new Uint8Array([1]), data, ""));
+  const html = strFromU8(zip["index.html"]);
+  expect(html).toContain("Speaker 4");
+  expect(html).not.toContain("Private");
+  const named = meetingText(docs, ranges, turns, true);
+  expect(named.transcript).toContain("Private <Name>");
+  expect(
+    strFromU8(
+      unzipSync(meetingZip(new Uint8Array([1]), named, ""))["index.html"],
+    ),
+  ).toContain("Private &lt;Name&gt;");
+  const ambiguous = meetingText(docs, ranges, [turns[0], {
+    ...turns[0],
+    speaker: "Other",
+  }], true);
+  expect(ambiguous.rows[0].label).toBe("Speaker ?");
+  expect(ambiguous.transcript).not.toContain("Private");
+});
+Deno.test("Edited and untimed text survive without inventing speakers or leaking removed words", () => {
+  const doc = {
+    original: "a",
+    start: new Date(0),
+    end: new Date(3000),
+    segments: [{
+      start: 0,
+      end: 3,
+      text: "Edited",
+      words: [{ start: 1, end: 2, word: "deleted" }],
+    }],
+  };
+  const turns = [{ source: "a", speaker: "x", start: 0, end: 1500 }, {
+    source: "a",
+    speaker: "y",
+    start: 1500,
+    end: 3000,
+  }];
+  expect(meetingText([doc], [{ start: 0, end: 3000 }], turns).transcript).toBe(
+    "[00:00:00] Speaker ? — Edited\n",
+  );
+  expect(meetingText([doc], [{ start: 1000, end: 2000 }], turns).omitted).toBe(
+    1,
+  );
+});
+
+Deno.test("A turn without words keeps its number across the player and export", () => {
+  const doc = {
+    original_id: "x",
+    start: new Date(1000),
+    end: new Date(2000),
+    segments: [{
+      start: 0,
+      end: 1,
+      text: "Hear me",
+      words: [{ start: 0, end: 1, word: "Hear me" }],
+    }],
+  };
+  const turns = [{ source: "x", speaker: "silent", start: 0, end: 900 }, {
+    source: "x",
+    speaker: "next",
+    start: 1000,
+    end: 2000,
+  }];
+  const result = meetingText([doc], [{ start: 0, end: 2000 }], turns);
+  expect(result.rows[0].label).toBe("Speaker 2");
+  expect(result.speakers.count).toBe(1);
+});

@@ -4,8 +4,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessagesSquare, ChevronRight, Clock, Loader2, Tag } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
+import { summaryPreview } from "@/lib/summaryHistory";
 import { cn } from "@/lib/utils";
 import { useMongoChanges } from "@/hooks/useMongoChanges";
+import { Button } from "@/components/ui/button";
+import { conversationRanges, meetingLink } from "@/lib/meetingExport";
 
 interface TimeRange {
   start: string;
@@ -16,6 +19,7 @@ interface ConversationObject {
   _id: string;
   name: string;
   summary?: string;
+  summaries?: { text: string; starred?: boolean }[];
   icon?: { text?: string };
   agreed_upon_something?: boolean;
   timeRanges?: TimeRange[];
@@ -67,6 +71,8 @@ function formatDuration(timeRanges?: TimeRange[]): string {
 }
 
 function ConversationCard({ conversation }: { conversation: ConversationObject }) {
+  const note = conversation.summaries?.find((s) => s.starred) ?? conversation.summaries?.at(-1);
+  const preview = summaryPreview(note?.text || conversation.summary || "");
   const emoji = conversation.icon?.text;
   const timeInfo = formatTimeRange(conversation.timeRanges);
   const duration = formatDuration(conversation.timeRanges);
@@ -75,7 +81,7 @@ function ConversationCard({ conversation }: { conversation: ConversationObject }
     <Link
       to={`/objects/${conversation._id}`}
       className={cn(
-        "group block min-w-0 px-3 py-3 transition-colors sm:px-4",
+        "group block min-w-0 flex-1 px-3 py-3 transition-colors sm:px-4",
         "hover:bg-muted/55 focus-visible:relative focus-visible:outline focus-visible:outline-ring"
       )}
     >
@@ -92,9 +98,9 @@ function ConversationCard({ conversation }: { conversation: ConversationObject }
             <ChevronRight className="w-4 h-4 text-muted-foreground/50 group-hover:text-primary flex-shrink-0 mt-1" />
           </div>
           
-          {conversation.summary && (
+          {preview && (
             <p className="mt-1 line-clamp-2 max-w-[85ch] break-words text-sm leading-relaxed text-muted-foreground">
-              {conversation.summary}
+              {preview}
             </p>
           )}
           
@@ -132,6 +138,7 @@ function ConversationCard({ conversation }: { conversation: ConversationObject }
 
 export default function ConversationsPage() {
   const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState<ConversationObject[]>([]);
   const pageSize = 20;
   const queryClient = useQueryClient();
   
@@ -170,7 +177,7 @@ export default function ConversationsPage() {
   });
 
   useMongoChanges("mongo:objects", (changes) => {
-    const relevant = ["isConversation", "name", "summary", "timeRanges", "icon", "aliases"];
+    const relevant = ["isConversation", "name", "summary", "summaries", "timeRanges", "icon", "aliases"];
     if (!changes.some(change => change.collection === "objects" &&
       (change.operationType !== "update" || !change.changedFields?.length || change.changedFields.some(field => relevant.some(root => field === root || field.startsWith(root + ".")))))) return;
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
@@ -225,6 +232,7 @@ export default function ConversationsPage() {
         <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
           <MessagesSquare className="size-6 text-primary" />
           Conversations
+          <Link className="ml-auto text-sm font-medium text-primary hover:underline" to="/speakers">Find by speaker</Link>
         </h1>
         <p className="text-muted-foreground">
           {totalCount !== undefined
@@ -233,6 +241,16 @@ export default function ConversationsPage() {
         </p>
       </div>
       
+      <div className="flex flex-wrap items-center gap-2">
+        <Button asChild variant={selected.length ? "default" : "outline"} size="sm">
+          <Link to={meetingLink(selected)}>
+            {selected.length ? `Export selected (${selected.length})` : "Export by time"}
+          </Link>
+        </Button>
+        {selected.length > 0 && (
+          <Button variant="ghost" size="sm" onClick={() => setSelected([])}>Clear selection</Button>
+        )}
+      </div>
       {conversations.length === 0 ? (
         <div className="border rounded-lg p-8 text-center">
           <MessagesSquare className="w-12 h-12 text-muted-foreground/50 mx-auto mb-4" />
@@ -243,9 +261,24 @@ export default function ConversationsPage() {
       ) : (
         <>
           <div className="divide-y overflow-hidden rounded-lg border bg-card">
-            {conversations.map((conversation) => (
-              <ConversationCard key={conversation._id} conversation={conversation} />
-            ))}
+            {conversations.map((conversation) => {
+              const id = String(conversation._id);
+              return (
+                <div className="flex items-center pl-3" key={id}>
+                  <input
+                    type="checkbox"
+                    className="size-4 shrink-0 accent-primary"
+                    aria-label={`Select ${conversation.name} for export`}
+                    disabled={!conversationRanges(conversation).length}
+                    checked={selected.some((item) => String(item._id) === id)}
+                    onChange={(event) => setSelected(event.target.checked
+                      ? [...selected, conversation]
+                      : selected.filter((item) => String(item._id) !== id))}
+                  />
+                  <ConversationCard conversation={conversation} />
+                </div>
+              );
+            })}
           </div>
           
           <div className="flex items-center justify-between">
