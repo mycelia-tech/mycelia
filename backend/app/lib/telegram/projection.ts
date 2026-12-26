@@ -33,7 +33,7 @@ export async function revokeChats(root: Db, db: Db, filter: Filter<ChatDoc>) {
       if (!ids.length) return;
       await chats.updateMany({ _id: { $in: ids } }, {
         $set: { revoked: true, ai: false, aiPending: false },
-        $unset: { aiAfter: "" },
+        $unset: { aiAfter: "", aiPage: "" },
       }, { session });
       await projected(root).deleteMany({
         telegramProjection: true,
@@ -55,7 +55,7 @@ export async function clearProviderAccess(
   const ids = await chats.distinct("_id", { source }, { session });
   await chats.updateMany({ source }, {
     $set: { providerDisabled: true, ai: false, aiPending: false },
-    $unset: { aiAfter: "" },
+    $unset: { aiAfter: "", aiPage: "" },
   }, { session });
   if (ids.length) {
     await projected(root).deleteMany({
@@ -78,7 +78,10 @@ export async function setAI(root: Db, db: Db, chat: ChatDoc, enabled: boolean) {
           revoked: { $ne: true },
           providerDisabled: { $ne: true },
         },
-        { $set: { ai: enabled, aiPending: enabled }, $unset: { aiAfter: "" } },
+        {
+          $set: { ai: enabled, aiPending: enabled },
+          $unset: { aiAfter: "", aiPage: "" },
+        },
         { session },
       );
       if (!updated.matchedCount) throw new Error("Chat unavailable");
@@ -108,41 +111,58 @@ export async function saveCanonical(
   );
 }
 
+const pageSize = 500;
+type PageKey = Pick<MessageDoc, "_id" | "date">;
+type ProjectionChat = ChatDoc & { aiPage?: { date: string; id: string } };
+
 export async function projectBatch(
   root: Db,
   db: Db,
-  chat: ChatDoc,
-  docs: MessageDoc[],
-  mode: "save" | "refresh" | "backfill" = "refresh",
+  chat: ProjectionChat,
+  ...[docs, mode, more]:
+    | [MessageDoc[], ("save" | "refresh")?]
+    | [PageKey[], "backfill", boolean?]
 ) {
-  if (chat.revoked) return;
-  if (mode !== "save" && !chat.ai) return;
+  if (chat.revoked || (mode !== "save" && !chat.ai)) return 0;
+  const last = docs.at(-1);
   const session = root.client.startSession();
   try {
-    await session.withTransaction(async () => {
+    return await session.withTransaction(async () => {
       // A save and its projected update or deletion commit together. Serialize
       // with permission changes even if the in-flight page predates consent.
       const guard = await tables(db).chats.findOneAndUpdate({
         _id: chat.id,
         providerDisabled: { $ne: true },
         ...(mode !== "save" ? { ai: true } : {}),
+        ...(mode === "backfill"
+          ? {
+            aiPending: true,
+            aiPage: chat.aiPage ?? { $exists: false },
+          }
+          : {}),
         revoked: { $ne: true },
       }, {
         $set: {
           aiRevision: crypto.randomUUID(),
           ...(mode === "backfill"
-            ? { aiAfter: docs.at(-1)?.id, aiPending: docs.length >= 500 }
+            ? {
+              ...(last ? { aiPage: { date: last.date, id: last._id } } : {}),
+              aiPending: more ?? docs.length >= pageSize,
+            }
             : {}),
         },
+        // The previous ID-only order is incompatible. On downgrade the
+        // old worker can safely start again instead of skipping messages.
+        ...(mode === "backfill" ? { $unset: { aiAfter: "" } } : {}),
       }, { session });
-      if (!guard || !docs.length) return;
+      if (!guard || !docs.length) return 0;
       if (mode === "save") await saveCanonical(db, docs, session);
-      if (!guard.ai) return;
+      if (!guard.ai) return 0;
       const current = mode === "save" ? docs : await tables(db).messages.find({
         chatId: chat.id,
-        _id: { $in: docs.map((m) => m.id) },
-      }, { session }).toArray();
-      if (!current.length) return;
+        _id: { $in: docs.map((m) => m._id) },
+      }, { session, hint: "_id_" }).toArray();
+      if (!current.length) return docs.length;
       await projected(root).bulkWrite(
         current.map((m) => {
           const row = excerpt(m);
@@ -157,10 +177,29 @@ export async function projectBatch(
         }),
         { session },
       );
+      // Count committed cursor progress even for deleted or empty rows.
+      return docs.length;
     });
   } finally {
     await session.endSession();
   }
+}
+
+export function projectionPage(db: Db, chat: ProjectionChat) {
+  const after = chat.aiPage;
+  return tables(db).messages.find({
+    chatId: chat.id,
+    ...(after
+      ? {
+        $or: [
+          { date: { $gt: after.date } },
+          { date: after.date, _id: { $gt: after.id } },
+        ],
+      }
+      : {}),
+  }, { maxTimeMS: 8000 })
+    .sort({ date: 1, _id: 1 }).limit(pageSize + 1)
+    .project<PageKey>({ date: 1, _id: 1 });
 }
 
 export async function refreshProjection(
@@ -168,19 +207,21 @@ export async function refreshProjection(
   db: Db,
   source?: ChatDoc["source"],
 ) {
-  const { chats, messages } = tables(db);
-  const c = await chats.findOne({
+  const chat = await tables(db).chats.findOne({
     ...(source ? { source } : {}),
     aiPending: true,
     ai: true,
     revoked: { $ne: true },
+    providerDisabled: { $ne: true },
   });
-  if (!c) return;
-  const rows = await messages.find({
-    chatId: c.id,
-    ...(c.aiAfter ? { _id: { $gt: c.aiAfter } } : {}),
-  })
-    .sort({ _id: 1 }).limit(500).project<MessageDoc>({ _id: 1, id: 1 })
-    .toArray();
-  await projectBatch(root, db, c, rows, "backfill");
+  if (!chat) return 0;
+  const rows = await projectionPage(db, chat).toArray();
+  return await projectBatch(
+    root,
+    db,
+    chat,
+    rows.slice(0, pageSize),
+    "backfill",
+    rows.length > pageSize,
+  );
 }

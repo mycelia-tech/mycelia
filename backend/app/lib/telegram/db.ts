@@ -21,7 +21,8 @@ export const tables = (db: Db) => ({
   chats: db.collection<
     ChatDoc & {
       revoked?: boolean;
-      aiAfter?: string;
+      aiAfter?: string; // Older workers used an ID-only checkpoint.
+      aiPage?: { date: string; id: string };
       aiPending?: boolean;
       providerDisabled?: boolean;
     }

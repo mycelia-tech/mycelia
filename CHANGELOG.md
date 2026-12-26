@@ -6,6 +6,7 @@
 
 - Connect a read-only Telegram Archive reader and browse messages in Messenger, Search, Timeline and People. Media streams on demand. Each chat starts with AI access off.
 - New archive history indexes use Zstandard compression and support both directions of pagination. Full-history status reuses verified per-chat counts where available. Totals can lag the current import.
+- Continue opt-in AI indexing in bounded pages even when no new messages arrive. An unfinished ID-only checkpoint is replayed safely using the existing chat index.
 - Find conversations by speaker, phrase and date. Timed words and surrounding transcript context are shown separately. Link a voice to an existing person and review coverage before activation.
 - Search stored text, transcripts, image descriptions and OCR locally without a query embedding. RAG rechecks source documents before returning search hits and chunks.
 

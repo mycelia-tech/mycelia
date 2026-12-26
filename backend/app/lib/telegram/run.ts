@@ -163,7 +163,7 @@ export async function runSync(
         report({ source, processed, stage: data.phase ?? "syncing" });
       },
     });
-    await refreshProjection(root, db, source);
+
     const latest = await state.findOne({ _id: source });
     const continueCatalog = !!latest?.scan || !!latest?.needsFolders ||
       (latest?.folderIndex ?? 0) < (latest?.folders?.length ?? 0);
@@ -193,11 +193,7 @@ export async function runSync(
           },
         ],
       });
-    const pendingAI = await chats.findOne({
-      source, ai: true, aiPending: true, revoked: { $ne: true },
-      providerDisabled: { $ne: true },
-    }, { projection: { _id: 1 } });
-    return { success: true, processed, hasMore: backfill || !!delta || !!pendingAI };
+    return await finishSyncBatch(root, db, source, processed, backfill || !!delta);
   } catch (err) {
     if (err instanceof Paused) return done;
     const disk = err instanceof Error &&
@@ -223,4 +219,25 @@ export async function runSync(
       $unset: { lease: "", runningUntil: "" },
     });
   }
+}
+
+// Backfill can be the only progress on a fully synchronized archive. Keep
+// its count separate until the history continuation decision has been made.
+export async function finishSyncBatch(
+  root: Db,
+  db: Db,
+  source: TelegramSource,
+  processed: number,
+  moreHistory: boolean,
+) {
+  const projected = await refreshProjection(root, db, source);
+  const pendingAI = await tables(db).chats.findOne({
+    source, ai: true, aiPending: true, revoked: { $ne: true },
+    providerDisabled: { $ne: true },
+  }, { projection: { _id: 1 } });
+  return {
+    success: true,
+    processed: processed + projected,
+    hasMore: moreHistory || !!pendingAI,
+  };
 }

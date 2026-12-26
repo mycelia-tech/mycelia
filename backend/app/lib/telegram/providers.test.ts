@@ -5,7 +5,12 @@ import { readTestSession } from "@/tests/test-session.ts";
 import { type ArchiveConfig, type ArchiveSettings } from "./client.ts";
 import { ensureArchiveIndexes, tables } from "./db.ts";
 import { normalizeChat, normalizeMessage } from "./normalize.ts";
-import { projectBatch, refreshProjection, setAI } from "./projection.ts";
+import {
+  projectBatch,
+  projectionPage,
+  refreshProjection,
+  setAI,
+} from "./projection.ts";
 import {
   changeProvider,
   names,
@@ -14,7 +19,8 @@ import {
   resolveProviders,
   selected,
 } from "./providers.ts";
-import { syncStatus } from "./run.ts";
+import { shouldContinueJobChain } from "../jobs/job-chain.ts";
+import { finishSyncBatch, syncStatus } from "./run.ts";
 
 function reader(source: TelegramSource): ArchiveConfig {
   const url = "https://" + source + ".example.test/";
@@ -305,5 +311,76 @@ Deno.test("Disconnecting either archive preserves history and revokes only its A
       await setAI(root, db, saved, true);
       await refreshProjection(root, db, source);
       expect(await projection.countDocuments({ chatId: chat.id })).toBe(1);
+    }
+  }));
+
+Deno.test("AI pages use both chat indexes, count deleted rows and resume on equal dates", () =>
+  withDatabases(async (root, db) => {
+    const { chats, messages } = tables(db);
+    const source = "mac", url = cfg.mac.publicUrl;
+    const chat = normalizeChat(
+      { id: 55, account_id: 1, ref: "chat" },
+      source,
+      url,
+    );
+    const base = normalizeMessage(
+      {
+        id: 1,
+        date: "2026-01-01T12:00:00.000Z",
+        text: "visible",
+        sender_id: 42,
+      },
+      chat,
+      url,
+    );
+    await chats.insertOne(chat);
+    const rows = Array.from({ length: 1100 }, (_, i) => {
+      const id = String(i).padStart(6, "0");
+      return {
+        ...base,
+        id,
+        _id: id,
+        messageId: i + 1,
+        deleted: i < 500,
+        date: i < 750 ? base.date : "2026-01-02T12:00:00.000Z",
+      };
+    });
+    await messages.insertMany(rows);
+    for (const legacy of [false, true]) {
+      if (legacy) {
+        await messages.createIndex({ chatId: 1, date: -1, _id: -1 });
+        await messages.dropIndex("tg_chat_time_zstd");
+      }
+      await setAI(root, db, chat, true);
+      await chats.updateOne({ _id: chat.id }, { $set: { aiAfter: "zzz" } });
+      const first = await finishSyncBatch(root, db, source, 0, false);
+      expect(first.processed).toBe(500);
+      expect(shouldContinueJobChain(first)).toBe(true);
+      expect(await root.collection("messages").countDocuments()).toBe(0);
+      const saved = (await chats.findOne({ _id: chat.id }))!;
+      expect(saved.aiAfter).toBeUndefined();
+      expect(saved.aiPage).toEqual({ date: base.date, id: "000499" });
+      const plan = await projectionPage(db, saved).explain("executionStats");
+      const stats = plan.executionStats;
+      expect(stats.nReturned).toBe(501);
+      expect(stats.totalKeysExamined).toBeLessThan(520);
+      expect(stats.totalDocsExamined).toBe(0);
+      expect(JSON.stringify(stats.executionStages)).not.toContain(
+        '"stage":"SORT"',
+      );
+      const next = await finishSyncBatch(root, db, source, 0, false);
+      expect(next.processed).toBe(500);
+      expect(shouldContinueJobChain(next)).toBe(true);
+      // A stale page cannot move the checkpoint backwards.
+      expect(
+        await projectBatch(root, db, saved, rows.slice(500, 1000), "backfill"),
+      ).toBe(0);
+      const last = await finishSyncBatch(root, db, source, 0, false);
+      expect(last.processed).toBe(100);
+      expect(shouldContinueJobChain(last)).toBe(false);
+      expect(await root.collection("messages").countDocuments()).toBe(600);
+      await setAI(root, db, chat, false);
+      expect((await chats.findOne({ _id: chat.id }))?.aiPage).toBeUndefined();
+      expect(await root.collection("messages").countDocuments()).toBe(0);
     }
   }));
