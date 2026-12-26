@@ -14,7 +14,11 @@ import {
   planAudio,
   type Transcript,
 } from "@/lib/audio/meeting.ts";
-import { encodeMeeting } from "@/lib/audio/meeting-audio.ts";
+import {
+  chunkDigest,
+  encodeMeeting,
+  measureChunks,
+} from "@/lib/audio/meeting-audio.ts";
 import {
   durationMs,
   maxMeetingMs,
@@ -89,10 +93,46 @@ export async function meetingHandler(req: Request, res: Response) {
     }) as Source[]
     : [];
   const byId = new Map(files.map((f) => [String(f._id), f]));
+  const load = async (batch: string[]) => {
+    const data = await mongo({
+      action: "find",
+      collection: "audio_chunks",
+      query: { _id: { $in: batch.map((id) => new ObjectId(id)) } },
+      options: { projection: { data: 1 } },
+    }) as { _id: ObjectId; data: Uint8Array | { buffer: Uint8Array } }[];
+    const bytes = new Map(
+      data.map(
+        (c) => [
+          String(c._id),
+          c.data instanceof Uint8Array ? c.data : c.data.buffer,
+        ],
+      ),
+    );
+    return batch.map((id) => {
+      const value = bytes.get(id);
+      if (!value?.length) throw new Error("Audio unavailable during export");
+      return value;
+    });
+  };
+  const measured = await measureChunks(
+    chunks.map((c) => String(c._id)),
+    load,
+    () => res.destroyed,
+  );
+  const starts = new Set(
+    chunks.map((c) => String(c.original_id) + ":" + (+c.start)),
+  );
   const parts = chunks.map((c) => {
     const source = String(c.original_id);
     const file = byId.get(source);
     const start = +c.start;
+    const { ms } = measured.get(String(c._id))!;
+    // Segmented Opus has a 6.5ms encoder delay. Only bridge that rounding
+    // gap between consecutive full slots of the SAME continuous recording.
+    // A standalone tail must never grow into the following recording.
+    const slot = ms >= 9993 && starts.has(source + ":" + (start + 10000))
+      ? 10000
+      : ms;
     const fileEnd = file?.duration && file.start
       ? +file.start + Math.round(file.duration * 1000)
       : Infinity;
@@ -100,7 +140,7 @@ export async function meetingHandler(req: Request, res: Response) {
       id: String(c._id),
       source,
       start,
-      end: Math.min(start + 10000, fileEnd),
+      end: Math.min(start + slot, fileEnd),
     };
   }).filter((p) => ranges.some((r) => p.start < r.end && p.end > r.start));
   const sources = [...new Set(parts.map((p) => p.source))].map((id, i) => ({
@@ -293,7 +333,14 @@ export async function meetingHandler(req: Request, res: Response) {
     omitted: text.omitted,
     speakers: text.speakers,
     revision: createHash("sha256").update(
-      JSON.stringify([ranges, plan.clips, plan.coverage, includeNames, text]),
+      JSON.stringify([
+        ranges,
+        plan.clips,
+        plan.coverage,
+        plan.clips.map((c) => measured.get(c.id)?.digest),
+        includeNames,
+        text,
+      ]),
     ).digest("hex"),
   };
   if (action === "preview") return res.json(preview);
@@ -313,25 +360,15 @@ export async function meetingHandler(req: Request, res: Response) {
   const audio = await encodeMeeting(
     plan,
     async (batch) => {
-      const data = await mongo({
-        action: "find",
-        collection: "audio_chunks",
-        query: { _id: { $in: batch.map((id) => new ObjectId(id)) } },
-        options: { projection: { data: 1 } },
-      }) as { _id: ObjectId; data: Uint8Array | { buffer: Uint8Array } }[];
-      const bytes = new Map(
-        data.map(
-          (c) => [
-            String(c._id),
-            c.data instanceof Uint8Array ? c.data : c.data.buffer,
-          ],
-        ),
-      );
-      return batch.map((id) => {
-        const value = bytes.get(id);
-        if (!value?.length) throw new Error("Audio unavailable during export");
-        return value;
-      });
+      const data = await load(batch);
+      if (
+        data.some((value, i) =>
+          chunkDigest(value) !== measured.get(batch[i])?.digest
+        )
+      ) {
+        throw new Error("Audio changed during export. Refresh the preview.");
+      }
+      return data;
     },
     () => res.destroyed,
     parsed.data.compact,

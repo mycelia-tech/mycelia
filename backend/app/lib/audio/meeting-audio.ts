@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { planAudio } from "./meeting.ts";
 
 type Plan = ReturnType<typeof planAudio>;
@@ -24,6 +25,82 @@ async function ffmpeg(args: string[]) {
   return result.stdout;
 }
 
+// Content-addressed, bounded and local to this process. Never retain audio.
+// WebSocket flushes and older imports can have no duration metadata.
+const durations = new Map<string, number>();
+export async function measureChunks(
+  ids: string[],
+  load: (ids: string[]) => Promise<Uint8Array[]>,
+  cancelled: () => boolean,
+) {
+  const measured = new Map<string, { ms: number; digest: string }>();
+  const dir = await Deno.makeTempDir({ prefix: "mycelia-duration-" });
+  try {
+    for (let cursor = 0; cursor < ids.length; cursor += 48) {
+      if (cancelled()) throw new Error("Export cancelled");
+      const batch = ids.slice(cursor, cursor + 48);
+      const bytes = await load(batch);
+      const keys = bytes.map(chunkDigest);
+      const missing = keys.flatMap((k, i) => durations.has(k) ? [] : [i]);
+      if (missing.length) {
+        const paths = missing.map((_, i) => dir + "/" + i + ".opus");
+        for (const [i, path] of paths.entries()) {
+          await Deno.writeFile(path, bytes[missing[i]]);
+        }
+        // Count the decoded samples BEFORE silence padding. Reset absolute
+        // packet timestamps like decodeBatch. framecrc emits one CSV row
+        // per output frame, with stream index and byte count at 0 and 4.
+        const result = await ffmpeg([
+          ...paths.flatMap((path) => ["-threads", "1", "-i", path]),
+          ...paths.flatMap((_, i) => ["-map", i + ":a:0"]),
+          "-filter_threads",
+          "1",
+          "-af",
+          decodeFilter + ",atrim=end_sample=160000,asetnsamples=n=160000:p=0",
+          "-c:a",
+          "pcm_s16le",
+          "-f",
+          "framecrc",
+          "pipe:1",
+        ]);
+        const sizes = paths.map(() => 0);
+        for (const line of new TextDecoder().decode(result).split("\n")) {
+          if (!line.trim() || line.startsWith("#")) continue;
+          const fields = line.split(",");
+          const index = Number(fields[0]), size = Number(fields[4]);
+          if (
+            !Number.isInteger(index) || index < 0 || index >= sizes.length ||
+            !Number.isSafeInteger(size) || size <= 0
+          ) throw new Error("Invalid audio duration");
+          sizes[index] += size;
+        }
+        for (const [i, size] of sizes.entries()) {
+          if (!size || size > CHUNK_MS * BYTES_PER_MS) {
+            throw new Error("Cannot measure audio");
+          }
+          durations.set(keys[missing[i]], Math.floor(size / BYTES_PER_MS));
+        }
+      }
+      for (const [i, digest] of keys.entries()) {
+        measured.set(batch[i], { ms: durations.get(digest)!, digest });
+      }
+      while (durations.size > 8192) {
+        durations.delete(durations.keys().next().value!);
+      }
+    }
+    return measured;
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+export function chunkDigest(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+const decodeFilter =
+  "asetpts=PTS-STARTPTS,aresample=16000,aformat=channel_layouts=mono";
+
 // Opus packets can contain absolute PTS. Reset each stream independently.
 // Fixed length slots let us cut at exact sample positions and keep the file
 // clock in sync even when a chunk has encoder delay or is missing entirely.
@@ -31,7 +108,7 @@ async function decodeBatch(dir: string, data: Uint8Array[]) {
   const paths = data.map((_, i) => `${dir}/${i}.opus`);
   for (const [i, path] of paths.entries()) await Deno.writeFile(path, data[i]);
   const filters = paths.map((_, i) =>
-    `[${i}:a]asetpts=PTS-STARTPTS,aresample=16000,aformat=channel_layouts=mono,apad=whole_len=160000,atrim=end_sample=160000[a${i}]`
+    `[${i}:a]${decodeFilter},apad=whole_len=160000,atrim=end_sample=160000[a${i}]`
   );
   filters.push(
     paths.map((_, i) => `[a${i}]`).join("") +

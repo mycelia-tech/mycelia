@@ -69,7 +69,11 @@ Deno.test(
           { start: at(20100), end: at(20800), text: "Unattributed" },
         ]);
         const port = (server.address() as { port: number }).port;
-        const call = (action: string, revision?: string) => {
+        const call = (
+          action: string,
+          revision?: string,
+          continuous = false,
+        ) => {
           const h = new Headers(headers);
           h.set("Content-Type", "application/json");
           h.set("Connection", "close");
@@ -80,7 +84,7 @@ Deno.test(
               action,
               revision,
               recap: "Reviewed",
-              ranges: [
+              ranges: continuous ? [{ start: epoch, end: epoch + 3000 }] : [
                 { start: epoch, end: epoch + 1000 },
                 { start: epoch + 20000, end: epoch + 21000 },
               ],
@@ -118,6 +122,29 @@ Deno.test(
         const stale = await call("zip", preview.revision);
         await stale.body?.cancel();
         expect(stale.status).toBe(409);
+        // A short flush without source duration must not overlap the
+        // next source or admit a transcript in the intervening silence.
+        await db.collection("source_files").updateMany({}, {
+          $unset: { duration: "" },
+        });
+        await db.collection("audio_chunks").updateOne({ original_id: b }, {
+          $set: { start: at(2000) },
+        });
+        await db.collection("transcriptions").insertMany([
+          { original: a, start: at(1100), end: at(1400), text: "No audio" },
+          { original: b, start: at(2000), end: at(3000), text: "Tail" },
+        ]);
+        const short = await (await call("preview", undefined, true)).json();
+        expect(short.conflict).toBe(false);
+        expect(short.gaps).toEqual([{
+          start: epoch + 1000,
+          end: epoch + 2000,
+        }]);
+        expect(short.transcript).toBe("[00:00:00] Edited\n[00:00:02] Tail\n");
+        const joined = await call("zip", short.revision, true);
+        expect(joined.status).toBe(200);
+        const archive = unzipSync(new Uint8Array(await joined.arrayBuffer()));
+        expect(strFromU8(archive["transcript.txt"])).toBe(short.transcript);
         const h = new Headers(headers);
         h.set("Connection", "close");
         // More chunks than the Mongo default, including overlapping recordings.

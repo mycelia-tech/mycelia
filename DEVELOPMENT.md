@@ -311,7 +311,11 @@ reason without copying arbitrary module output that could contain credentials.
 **Meeting exports.** The authenticated `POST /api/audio/meeting` endpoint takes
 half-open epoch-millisecond ranges. Request `preview` first and send its
 `revision` with `audio` or `zip` to detect changes since review. Mongo reads
-use the caller's permissions. The server decodes 10-second Opus chunks in
+use the caller's permissions. Preview measures decoded samples before padding,
+including short final chunks with no duration metadata. Only a same-source
+continuation on the next 10-second boundary bridges up to 7 ms of Opus encoder
+delay. The revision includes audio digests. A bounded in-memory cache holds
+only digests and lengths. The server decodes up to 10 seconds per chunk in
 batches, writes a temporary 16 kHz mono track under `/tmp` and encodes AAC.
 Subtitles use offsets in the assembled track. Source-specific coverage
 excludes unrelated speech and gaps. The direct WAV handler rejects overlong
