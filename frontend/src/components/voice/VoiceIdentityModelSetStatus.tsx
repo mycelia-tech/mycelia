@@ -71,11 +71,11 @@ export function VoiceIdentityModelSetStatus({
       }),
     onSuccess: () => {
       toast.success("Voice results are active on Timeline");
+      for (const key of ["participant-activity", "discover-voices", "conversation-speaker-turns", "identity-model-set-head"]) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
       void queryClient.invalidateQueries({
         queryKey: ["identity-model-sets", profileId],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["identity-model-set-head", profileId],
       });
       void queryClient.invalidateQueries({
         queryKey: voiceIdentityKeys.status(profileId),

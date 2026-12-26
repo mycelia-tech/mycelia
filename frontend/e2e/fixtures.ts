@@ -90,6 +90,13 @@ async function mockNetwork(page: Page, state: MockBackend, blocked: string[]) {
       });
       return;
     }
+    if (
+      url.pathname === "/api/telegram" && request.method() === "POST" &&
+      request.postDataJSON().action === "status"
+    ) {
+      await json({ sources: [] });
+      return;
+    }
     if (url.pathname.startsWith("/api/resource/")) {
       const resource = url.pathname.split("/").at(-1)!;
       const body = request.postDataJSON() as Record<string, unknown>;

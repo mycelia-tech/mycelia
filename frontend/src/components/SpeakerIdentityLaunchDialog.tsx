@@ -146,6 +146,14 @@ function SpeakerIdentityLauncher({
   const preflight = preflightQuery.data;
   const { sourcePreparing, noCompatibleSegments } =
     speakerIdentityPreflightState(preflight);
+  const blocked = preflight?.sourceIndex?.status === "blocked";
+  const blockedAt = preflight?.sourceIndex?.blockedAt;
+  const resume = useMutation({
+    mutationFn: () => api.callResource("speaker-segments", {
+      action: "resume-source-index", blockedAt,
+    }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["speaker-identity-preflight"] }),
+  });
   const resolved = preflight?.resolved;
   const effectivePolicy = resolved?.classificationPolicy ??
     calibrationPolicy;
@@ -282,20 +290,19 @@ function SpeakerIdentityLauncher({
               <p className="font-medium">
                 {effectivePilot
                   ? "Run a bounded identity pilot"
-                  : "Classify all compatible history"}
+                  : scope.mode === "range" ? "Classify selected period" : "Classify all compatible history"}
               </p>
-              {!effectivePilot && <Badge>Recommended</Badge>}
             </div>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              The server selects every compatible active diarization partition,
-              freezes a cutoff, and resumes in batches. Existing audio is not
-              processed again.
+              Match this voice against existing speaker segments. Review the
+              results before activating them. Audio stays unchanged.
             </p>
           </div>
           <div className="text-right">
             <p className="text-2xl font-semibold tabular-nums">
               {sourcePreparing
                 ? preflight?.sourceIndex.scannedSegments.toLocaleString() ?? "…"
+                : blocked ? "—"
                 : preflightQuery.isLoading
                 ? "…"
                 : eligibleSegments == null
@@ -305,13 +312,14 @@ function SpeakerIdentityLauncher({
             <p className="text-xs text-muted-foreground">
               {sourcePreparing
                 ? "segments scanned"
+                : blocked ? "Index paused"
                 : noCompatibleSegments
                 ? "No compatible segments"
                 : "segments ready"}
             </p>
           </div>
         </div>
-        {preflight && !sourcePreparing && (
+        {preflight && !sourcePreparing && !blocked && (
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>
               {preflight.partitions.length} compatible generation
@@ -402,7 +410,7 @@ function SpeakerIdentityLauncher({
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <CollapsibleTrigger asChild>
           <Button type="button" variant="outline" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left">
-            Advanced · period and technical details
+            Choose period & view details
             <ChevronDown
               className={`ml-2 h-4 w-4 transition-transform ${
                 advancedOpen ? "rotate-180" : ""
@@ -536,16 +544,14 @@ function SpeakerIdentityLauncher({
         </div>
       )}
 
-      {preflight?.coverageRepair?.repairable && (
+      {preflight?.coverageRepair && (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
           <p className="font-medium text-amber-700 dark:text-amber-400">
-            Active diarization coverage needs repair
+            Check active diarization coverage
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {preflight.coverageRepair.counts.recoverableSupersededSegments
-              .toLocaleString()}{" "}
-            previous speaker segments can be restored. The repair deletes
-            nothing and must be explicitly confirmed.
+            Open the read-only preview to see whether this generation hid
+            previous speaker segments. Nothing changes without confirmation.
           </p>
           <Link
             className="mt-2 inline-block text-xs font-medium text-primary hover:underline"
@@ -556,7 +562,7 @@ function SpeakerIdentityLauncher({
               primaryId,
             )}
           >
-            Preview safe coverage repair →
+            Preview coverage repair →
           </Link>
         </div>
       )}
@@ -570,15 +576,29 @@ function SpeakerIdentityLauncher({
             {blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
           </ul>
           <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">
-            <Link
-              className="text-primary hover:underline"
-              to={withVoiceProfile(
-                "/settings/voice-identity#calibration",
-                primaryId,
-              )}
-            >
-              Review and validate →
-            </Link>
+            {blocked && !blockedAt && (
+              <p role="alert">The index has no failure timestamp. Check Pipeline health before retrying.</p>
+            )}
+            {blockedAt && (
+              <div className="space-y-1">
+                <p>Resume indexing from the last checkpoint. This leaves voice assignments unchanged.</p>
+                <Button size="sm" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>
+                  {resume.isPending ? "Resuming…" : "Resume indexing"}
+                </Button>
+                {resume.isError && <p role="alert">{resume.error.message}</p>}
+              </div>
+            )}
+            {!calibration && (
+              <Link
+                className="text-primary hover:underline"
+                to={withVoiceProfile(
+                  "/settings/voice-identity#calibration",
+                  primaryId,
+                )}
+              >
+                Review and validate →
+              </Link>
+            )}
             <button
               type="button"
               className="text-primary hover:underline"
@@ -645,7 +665,9 @@ export function SpeakerIdentityLaunchPanel({
 
 export function SpeakerIdentityLaunchDialog({
   profileId,
+  label,
 }: {
+  label?: string;
   profileId?: string;
 } = {}) {
   const [open, setOpen] = useState(false);
@@ -653,12 +675,12 @@ export function SpeakerIdentityLaunchDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7"
-          aria-label="Run speaker identity job"
+          variant={label ? "outline" : "ghost"}
+          size={label ? "sm" : "icon"}
+          className={label ? undefined : "h-7 w-7"}
+          aria-label={label ?? "Run speaker identity job"}
         >
-          <Play className="h-3.5 w-3.5 text-muted-foreground hover:text-primary" />
+          {label ?? <Play className="h-3.5 w-3.5 text-muted-foreground hover:text-primary" />}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -668,9 +690,7 @@ export function SpeakerIdentityLaunchDialog({
             Classify existing voice segments
           </DialogTitle>
           <DialogDescription>
-            The server resolves compatible generations, profile revision and
-            calibration. Review the preflight count, then start one resumable
-            campaign.
+            Check the number of segments and choose a period before starting.
           </DialogDescription>
         </DialogHeader>
         <SpeakerIdentityLauncher

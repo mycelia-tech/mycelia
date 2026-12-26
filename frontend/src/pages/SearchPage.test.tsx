@@ -1,3 +1,4 @@
+import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -206,4 +207,66 @@ describe("SearchPage", () => {
       expect(screen.queryByText(/0 results/)).toBeNull();
     });
   });
+});
+
+it("keeps local archive queries on stored text and shows partial results when one source fails", async () => {
+  callResourceMock.mockReset();
+  callResourceMock.mockImplementation(async (resource, body) => {
+    if (resource === "media" && body.action === "search-local") {
+      return { results: [{ assetId: "photo", fileName: "Harbor.jpg" }] };
+    }
+    if (resource === "mongo" && body.collection === "objects") {
+      return [{ _id: "note", name: "Harbor visit" }];
+    }
+    throw new Error("unavailable");
+  });
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(screen.getByRole("link", { name: "Local text" }));
+  await user.type(screen.getByLabelText("Local text search"), "harbor");
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByRole("link", { name: /Harbor.jpg/ })).toHaveAttribute("href", "/media?assetId=photo");
+  expect(screen.getByRole("link", { name: /Harbor visit/ })).toHaveAttribute("href", "/objects/note");
+  expect(await screen.findByText("Search unavailable · Retry")).toBeVisible();
+  expect(callResourceMock.mock.calls.some(([r,b])=>r==="rag"||b.action==="search")).toBe(false);
+});
+
+it("finds flat legacy transcripts and escapes literal query punctuation", async () => {
+  callResourceMock.mockReset();
+  callResourceMock.mockImplementation(async(resource, body)=>{
+    if (resource==="media") return {results:[]};
+    if (body.query.text?.$regex==="a\\.b") return [{
+      _id:"old", text:"legacy a.b match", start:new Date(5000), end:new Date(8000),
+    }];
+    return [];
+  });
+  renderPage();
+  const user=userEvent.setup();
+  await user.click(screen.getByRole("link",{name:"Local text"}));
+  await user.type(screen.getByLabelText("Local text search"),"a.b");
+  await user.click(screen.getByRole("button",{name:"Search"}));
+  const indexed = callResourceMock.mock.calls.find(([,body])=>body.collection==="transcriptions"&&body.query.$text);
+  expect(indexed?.[1]?.options.sort).toBeUndefined();
+  expect(indexed?.[1]?.options.projection.score).toBeUndefined();
+  expect(await screen.findByRole("link",{name:/legacy a.b match/})).toHaveAttribute("href","/timeline?start=5000&end=8000");
+});
+
+it("keeps indexed recordings visible if the optional older transcript query fails", async () => {
+  callResourceMock.mockReset();
+  callResourceMock.mockImplementation(async (resource, body) => {
+    if (resource === "media") return {results:[]};
+    if (body.collection !== "transcriptions") return [];
+    if (body.query.$text) return [{
+      _id:"new", segments:[{text:"indexed harbor"}],start:new Date(1000),end:new Date(2000),
+    }];
+    throw Error("timeout");
+  });
+  renderPage();
+  const user=userEvent.setup();
+  await user.click(screen.getByRole("link",{name:"Local text"}));
+  await user.type(screen.getByLabelText("Local text search"),"harbor");
+  await user.click(screen.getByRole("button",{name:"Search"}));
+  expect(await screen.findByText("Older transcripts unavailable · Retry")).toBeVisible();
+  expect(screen.getByText("indexed harbor")).toBeVisible();
+  expect(callResourceMock.mock.calls.some(([,body])=>body.options?.hint==="flat_transcripts_by_date")).toBe(true);
 });

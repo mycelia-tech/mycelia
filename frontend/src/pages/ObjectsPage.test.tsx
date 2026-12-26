@@ -304,7 +304,7 @@ describe("ObjectsPage bounded card loading", () => {
             delay: Number(delay ?? 0),
           });
         }
-        return timers.length;
+        return timers.length as unknown as ReturnType<typeof globalThis.setTimeout>;
       },
     );
     let getCountsCalls = 0;

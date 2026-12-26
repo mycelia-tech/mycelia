@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { ClientSession } from "mongodb";
 import { Db, MongoClient } from "mongodb";
 
 import { z } from "zod";
@@ -663,6 +665,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
         return collection.updateOne(input.query, update, {
           ...options,
           ...sourceWriteOptions,
+          session: updateSession.getStore(),
         });
       }
       case "updateMany": {
@@ -679,7 +682,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
         return collection.updateMany(
           input.query,
           update,
-          { ...options, ...sourceWriteOptions },
+          { ...options, ...sourceWriteOptions, session: updateSession.getStore() },
         );
       }
       case "deleteOne":
@@ -913,6 +916,21 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
       },
     },
   };
+}
+
+// Server-only scope for sequential updateOne/updateMany operations. Keep
+// authorization, query modifiers and timestamps in the normal resource path.
+// Never accept a driver session or transaction identifier from a request.
+const updateSession = new AsyncLocalStorage<ClientSession>();
+
+export async function withMongoUpdateTransaction<T>(
+  operation: () => Promise<T>,
+  database?: Db,
+): Promise<T> {
+  const db = database ?? await getRootDB();
+  return await db.client.withSession((session) =>
+    session.withTransaction(() => updateSession.run(session, operation))
+  );
 }
 
 export function getMongoResource(

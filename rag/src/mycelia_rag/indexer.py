@@ -13,6 +13,7 @@ from pymongo.errors import OperationFailure
 
 from .config import Settings
 from .domain import (
+    CanonicalSource,
     Chunk,
     Chunker,
     EmbeddingProvider,
@@ -911,13 +912,24 @@ class IndexManager:
             sources,
         )
         try:
+            # Rank search results only. Chunk inspection keeps Qdrant's scroll order.
+            ordered = sorted(
+                hits,
+                key=lambda hit: (
+                    -float(hit.score),
+                    str(hit.payload.get("source", {}).get("collection", "")),
+                    str(hit.payload.get("source", {}).get("id", "")),
+                    int(hit.payload.get("chunk", {}).get("index", 0)),
+                    hit.point_id,
+                ),
+            )
             (
                 verified,
                 checked_sources,
                 stale_candidates,
                 filter_refined_candidates,
             ) = await self._revalidate_hits(
-                hits,
+                ordered,
                 kinds=kinds,
                 start=start,
                 end=end,
@@ -1002,24 +1014,14 @@ class IndexManager:
         hits: Sequence[Any],
         *,
         kinds: Sequence[str] | None,
-        start: datetime | None,
-        end: datetime | None,
-        platforms: Sequence[str] | None,
-        sender_ids: Sequence[str] | None,
-        sources: Sequence[ExactSource] | None,
-    ) -> tuple[list[tuple[Any, Any, Chunk]], int, int, int]:
-        ordered = sorted(
-            hits,
-            key=lambda hit: (
-                -float(hit.score),
-                str(hit.payload.get("source", {}).get("collection", "")),
-                str(hit.payload.get("source", {}).get("id", "")),
-                int(hit.payload.get("chunk", {}).get("index", 0)),
-                hit.point_id,
-            ),
-        )
+        start: datetime | None = None,
+        end: datetime | None = None,
+        platforms: Sequence[str] | None = None,
+        sender_ids: Sequence[str] | None = None,
+        sources: Sequence[ExactSource] | None = None,
+    ) -> tuple[list[tuple[Any, CanonicalSource, Chunk]], int, int, int]:
         ids_by_collection: dict[str, list[str]] = {}
-        for hit in ordered:
+        for hit in hits:
             source = hit.payload.get("source", {})
             collection = str(source.get("collection", ""))
             source_id = str(source.get("id", ""))
@@ -1051,10 +1053,10 @@ class IndexManager:
                     canonical[(collection, source_id)] = (value, document, chunks)
 
         exact_sources = set(sources or [])
-        verified: list[tuple[Any, Any, Chunk]] = []
+        verified: list[tuple[Any, CanonicalSource, Chunk]] = []
         stale_candidates = 0
         filter_refined_candidates = 0
-        for hit in ordered:
+        for hit in hits:
             payload_source = hit.payload.get("source", {})
             key = (
                 str(payload_source.get("collection", "")),
@@ -1172,12 +1174,26 @@ class IndexManager:
             limit,
             offset,
         )
+        # A paused index can still hold deleted messages or previous revisions.
+        # Revalidate each page before returning any text or source metadata.
+        try:
+            verified, *_ = await self._revalidate_hits(hits, kinds=[kind] if kind else None)
+        except Exception as error:
+            raise CanonicalSourceUnavailable(
+                "canonical MongoDB evidence revalidation failed"
+            ) from error
         return {
             "projectionId": projection["id"],
             "total": total,
             "limit": limit,
             "offset": offset,
-            "items": [self._search_result(hit, include_score=False) for hit in hits],
+            "items": [
+                self._search_result(
+                    hit, include_score=False, canonical_source=source, canonical_chunk=chunk
+                )
+                for hit, source, chunk in verified
+                if source_id is None or source.source_id == source_id
+            ],
         }
 
     @staticmethod
@@ -1186,13 +1202,13 @@ class IndexManager:
         *,
         include_score: bool,
         projection_id: str | None = None,
-        canonical_source: Any | None = None,
-        canonical_chunk: Chunk | None = None,
+        canonical_source: CanonicalSource,
+        canonical_chunk: Chunk,
     ) -> dict[str, Any]:
-        payload = hit.payload
-        source = payload.get("source", {})
-        if canonical_source is not None:
-            source = {
+        result = {
+            "pointId": hit.point_id,
+            "text": canonical_chunk.text,
+            "source": {
                 "kind": canonical_source.kind,
                 "collection": canonical_source.collection,
                 "id": canonical_source.source_id,
@@ -1204,22 +1220,10 @@ class IndexManager:
                 "senderId": canonical_source.metadata.get("senderId"),
                 "groupId": canonical_source.evidence_group,
                 "sourceHash": canonical_source.source_hash,
-            }
-        result = {
-            "pointId": hit.point_id,
-            "text": canonical_chunk.text if canonical_chunk else payload.get("text", ""),
-            "source": source,
+            },
             "chunk": {
-                "index": (
-                    canonical_chunk.index
-                    if canonical_chunk
-                    else payload.get("chunk", {}).get("index", 0)
-                ),
-                "contentHash": (
-                    canonical_chunk.content_hash
-                    if canonical_chunk
-                    else payload.get("chunk", {}).get("content_hash", "")
-                ),
+                "index": canonical_chunk.index,
+                "contentHash": canonical_chunk.content_hash,
             },
         }
         if include_score:

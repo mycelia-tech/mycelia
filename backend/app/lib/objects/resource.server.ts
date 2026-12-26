@@ -1,3 +1,4 @@
+import { withPersonLocks } from "./person-lock.ts";
 import { z } from "zod";
 import { ObjectId } from "bson";
 import { Resource } from "@/lib/auth/resources.ts";
@@ -1187,10 +1188,15 @@ export class ObjectsResource
   }
 
   async use(input: ObjectsRequest, caller?: Auth): Promise<ObjectsResponse> {
+    if (input.action === "merge" || input.action === "delete") {
+      const ids = input.action === "merge" ? [input.winnerId, ...input.loserIds] : [String(input.id)];
+      return await withPersonLocks(ids, async (check) =>
+        stripObjectListInternals(await this.useInternal(input, caller, check)));
+    }
     return stripObjectListInternals(await this.useInternal(input, caller));
   }
 
-  private async useInternal(input: ObjectsRequest, caller?: Auth): Promise<ObjectsResponse> {
+  private async useInternal(input: ObjectsRequest, caller?: Auth, check?: () => void): Promise<ObjectsResponse> {
     const auth = await getServerAuth(); // already checked objects permissions
     const actor = caller?.principal ?? auth.principal;
     const mongo = await getMongoResource(auth);
@@ -1411,6 +1417,11 @@ export class ObjectsResource
           throw new Error("Object not found");
         }
 
+        if (current.isPerson && await mongo({
+          action: "findOne", collection: "speaker_profiles", query: { personId: objectId },
+          options: { projection: { _id: 1 } },
+        })) throw new Error("Unlink the associated voice before deleting this person. Restore archived voices first to edit their links.");
+        check?.();
         const result = await mongo({
           action: "deleteOne",
           collection: "objects",
@@ -1683,6 +1694,18 @@ export class ObjectsResource
           update: { $set: { senderId: winnerId } },
         });
 
+        check?.();
+        // Keep the canonical person link when duplicate people are merged.
+        // Matching on the old reference preserves concurrent manual relinks.
+        if (losers.some((person) => person.isPerson)) {
+          await mongo({
+            action: "updateMany",
+            collection: "speaker_profiles",
+            query: { personId: { $in: loserObjectIds } },
+            update: { $set: { personId: winnerId } },
+          });
+        }
+
         // M5: history — full loser docs are preserved here before deletion.
         await this.recordHistory(
           auth,
@@ -1708,6 +1731,7 @@ export class ObjectsResource
         }
 
         // M6: delete the losers.
+        check?.();
         await mongo({
           action: "deleteMany",
           collection: "objects",

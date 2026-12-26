@@ -1,13 +1,16 @@
 import { callResource } from "@/lib/api";
+import type { VoiceQuality } from "@/lib/participants";
 
 export type VoiceProfile = {
   _id: unknown;
   name: string;
   is_primary?: boolean;
+  personId?: unknown;
   color?: string;
   revision?: number;
   embeddingSpaceId?: string;
   sample_count?: number;
+  embeddingPrototypes?: Array<{sampleId: unknown; voiceQuality?: VoiceQuality; similarityToCentroid?: number; isOutlier?: boolean}>;
   total_duration?: number;
   enrollmentStatus?: string;
   lifecycleStatus?: string;
@@ -26,6 +29,10 @@ export type UsableVoiceCalibration = {
   maxRangeHours?: number | null;
   operatorAcceptedLowerPrecision?: boolean;
   validationMetrics?: {
+    positives?: number;
+    negatives?: number;
+    truePositive?: number;
+    falsePositive?: number;
     positivePrecision?: number;
     positiveRecall?: number;
     identified?: number;
@@ -106,7 +113,7 @@ export function loadVoiceProfiles(): Promise<VoiceProfile[]> {
     action: "find",
     collection: "speaker_profiles",
     query: {},
-    options: { sort: { is_primary: -1, created_at: 1 } },
+    options: { sort: { is_primary: -1, created_at: 1 }, projection: { embedding: 0, "embeddingPrototypes.embedding": 0 } },
   }) as Promise<VoiceProfile[]>;
 }
 

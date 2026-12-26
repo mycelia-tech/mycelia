@@ -125,6 +125,9 @@ export function activeProjectionIdentity(input: {
   const selectedProfileEvaluated = Boolean(
     selectedProfilePresent && !selectedProfileStale,
   );
+  const staleWinner = !input.selectedProfileId && resolution === "identified" &&
+    projection?.source !== "manual_projection" &&
+    input.modelSet.staleProfileIds.includes(stringId(projection?.profileId));
   const selectedProfileState = selectedProfileStale
     ? "unclassified"
     : selectedProfileProjectionState({
@@ -148,7 +151,7 @@ export function activeProjectionIdentity(input: {
     source: projection?.source === "manual_projection"
       ? "manual_projection"
       : "automatic",
-    validity: selectedProfileStale ? "stale" : "verified",
+    validity: selectedProfileStale || staleWinner ? "stale" : "verified",
     topTwoMargin: projection?.topTwoMargin ?? null,
     evaluatedAt: projection?.projectedAt ?? null,
     ...(selectedProfilePresent

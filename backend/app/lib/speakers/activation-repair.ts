@@ -556,7 +556,7 @@ export function buildEmptyActivationRepairPlan(
           lifecycleStatus: "superseded",
           ...overlap,
         },
-        update: { $set: { lifecycleStatus: "active" } },
+        update: { $set: { lifecycleStatus: "active", activationRepairId: repairId } },
         expectedMatches: preview.counts.recoverableSupersededSegments,
       },
       {

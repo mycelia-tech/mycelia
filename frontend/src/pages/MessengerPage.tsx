@@ -1,6 +1,10 @@
 import { RequestError } from "@/components/RequestError";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { queryClient } from "@/lib/queryClient";
+import { connectedTelegramSources, telegramStatusQuery, useTelegramKey } from "@/hooks/useTelegramArchive";
+import { ArchiveMessenger } from "@/modules/messenger/archive/ArchiveMessenger";
 import { ArrowLeft, Info } from "lucide-react";
 import * as InfiniteScrollModule from "react-infinite-scroll-component";
 const InfiniteScroll = (InfiniteScrollModule as any).default ||
@@ -52,6 +56,26 @@ registry.setDefault(defaultPlatform.id);
 const MESSAGES_PER_PAGE = 50;
 
 export default function MessengerPage() {
+  const { chatId } = useParams();
+  const [params] = useSearchParams();
+  const archiveLink = chatId?.startsWith("tg-");
+  const legacy = chatId ? !archiveLink : params.get("view") === "legacy";
+  const key = useTelegramKey();
+  const status = useQuery({
+    ...telegramStatusQuery(key),
+    enabled: !legacy,
+    refetchInterval: legacy ? false : 60_000,
+  }, queryClient);
+  if (legacy) return <LegacyMessenger />;
+  if (status.isPending) return <p role="status" className="p-6">Loading chats…</p>;
+  const sources = connectedTelegramSources(status.data?.sources);
+  if (archiveLink || params.has("source") || params.get("view") === "archive" || sources.length) {
+    return <ArchiveMessenger key={JSON.stringify(key)} sources={sources} onRefresh={() => void status.refetch()} />;
+  }
+  return <LegacyMessenger />;
+}
+
+function LegacyMessenger() {
   const { chatId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -325,8 +349,11 @@ export default function MessengerPage() {
         {/* Chat List */}
         <ResizablePanel defaultSize={30} minSize={20} maxSize={45} className={chatId ? "hidden md:block" : undefined}>
           <div className="h-full flex flex-col">
-            <div className="border-b bg-muted/40 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-3">
               <h1 className="text-lg font-semibold">Chats</h1>
+              <Link className="text-sm font-medium text-primary hover:underline" to="/messaging?view=archive">
+                Telegram Archive
+              </Link>
             </div>
             <ScrollArea className="flex-1">
               {chatsError && (
@@ -380,7 +407,7 @@ export default function MessengerPage() {
                       variant="outline"
                       size="icon"
                       className="shrink-0 md:hidden"
-                      onClick={() => navigate("/messaging")}
+                      onClick={() => navigate("/messaging?view=legacy")}
                       aria-label="Back to chats"
                     >
                       <ArrowLeft className="h-4 w-4" />

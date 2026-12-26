@@ -28,6 +28,7 @@ const DEFAULT_HEIGHTS: Record<TrackId, number> = {
   "diarizations": 40,
   "objects": 120,
   "locations": 28,
+  "telegram": 40,
   "photos": 48,
 };
 
@@ -96,7 +97,7 @@ export const useTrackVisibilityStore = create<TrackVisibilityState>()(
         }));
       },
 
-      showAll: () => set({ visibleTracks: [...DEFAULT_VISIBLE_TRACKS] }),
+      showAll: () => set({ visibleTracks: [...DEFAULT_VISIBLE_TRACKS, "telegram"] }),
       hideAll: () => set({ visibleTracks: [] }),
       resetDefaults: () =>
         set({

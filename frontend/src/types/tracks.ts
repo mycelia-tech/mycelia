@@ -10,6 +10,7 @@ export type TrackId =
   | "diarization-coverage"
   | "objects"
   | "locations"
+  | "telegram"
   | "photos";
 
 // Object categories for timeline grouping

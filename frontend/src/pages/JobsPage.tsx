@@ -1,6 +1,7 @@
 /// <reference path="../vite-env.d.ts" />
 
 import { useBacklogRecovery } from "@/modules/jobs/useBacklogRecovery";
+import { TelegramSyncStatus } from "@/modules/jobs/TelegramSyncStatus";
 import {
   ERRORED_JOB_STATES,
   JobProgressCell,
@@ -3015,6 +3016,7 @@ export default function JobsPage() {
           </a>
         ))}
       </nav>
+      <TelegramSyncStatus compact />
       <div className="flex min-w-0 flex-col gap-4">
         {pausedPipelineWorkers.length > 0 && (
           <Card className="order-4 border-amber-500/50 bg-amber-500/5">

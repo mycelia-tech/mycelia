@@ -818,6 +818,30 @@ OpenRouter profile may use a higher worker value (currently up to 8). The
 provider-specific tuning contract and the deferred RTX 4090 two-slot experiment
 are documented in `docs/CONVERSATION_EXTRACTION_TROUBLESHOOTING.md`.
 
+#### Speaker directory and recalculation
+
+`/speakers` reads active diarization turns, manual annotations and active model
+projections. `participant-activity` looks up recordings and chunks before joining
+conversation objects. Time overlap alone never links different recordings.
+The browser filters loaded pages and shows when additional clips are available.
+Word timestamps must fit inside a turn and reproduce the saved text. Other
+overlapping ASR segments are displayed as context. Multiple voices can overlap.
+
+`speaker_profiles.personId` is an optional ObjectId referring to an existing
+person. Link and unlink operations check the previous value. Person merges
+redirect voice references without changing voice revisions. Linking does not
+enroll samples or import messages. Local text search uses MongoDB text indexes
+and `media.search-local` for saved descriptions, labels and OCR. It does not
+invoke a query embedding provider. Search outside the speaker view is unscoped.
+
+After changing samples, check **Manage samples** and rebuild if necessary.
+After changing labels or a profile revision, check calibration. **Recalculate**
+previews the scope. **Resume indexing** retries an observed blocked source
+index using its checkpoint and normal membership checks. It never starts
+classification. Review the selected period before launching classification.
+Activate ready results from **Review & index**. The previous active model stays
+visible until activation, subject to stale-profile checks.
+
 #### Timeline layout and time ruler
 
 Timeline keeps each track title above its data. Diarization coverage colors sit
@@ -1420,6 +1444,26 @@ See [the architecture guide](docs/SPEAKER_IDENTIFICATION.md) and
 [operator runbook](docs/VOICE_IDENTITY_RUNBOOK.md) for exact commands, UI
 workflow, safety gates, and troubleshooting.
 
+### Speaker directory and search
+
+After migrations `0096_voice_directory.ts` and `0097_flat_transcripts.ts`, **Speakers** searches the selected
+voice across cursor pages. Sparse searches continue until a page of matches is
+available. Pause a long search or use **Search more clips** to continue.
+The date filter uses the browser’s calendar day. **Confirmed only** refers to
+manual voice labels. **Timed words only** excludes titles and context, including
+overlapping voices and invalid ASR timing. Context can contain other speakers.
+**Local text** searches stored records independently of the selected voice.
+Recordings display up to eight indexed text matches. If fewer are available,
+older flat transcripts fill the remaining slots independently.
+
+Use **Recalculate…** to preview coverage after an import. A paused source index
+can resume from its checkpoint when its failure timestamp is known. A changed
+membership epoch invalidates the checkpoint. A successful preflight does not
+activate matches. Rebuild and activate a replacement if coverage is outdated.
+The empty activation repair applies run changes, segment restoration and
+source index invalidation in one MongoDB transaction. This requires a replica
+set. Preserve a separate backup before operational repairs.
+
 ## Database Migrations
 
 Migrations are in `backend/migrations/`. Apply them with:
@@ -1436,6 +1480,12 @@ docker compose exec backend deno run -A server.ts migrate-down
 ```
 
 See [docs/MIGRATIONS.md](docs/MIGRATIONS.md) for details.
+
+Migration `0098_speaker_identity_coverage.ts` adds a covering index for the
+final voice classification count. The worker compares persisted projections
+against the frozen segment ID and time bounds of each source partition before
+marking a model set ready. Check `totalDocsExamined` in the count's execution
+plan if that step times out.
 
 Migration `0088` adds a partial index for tag lists (including sorting by name)
 and a non-unique index for exact object-name lookups during entity extraction.
@@ -1904,6 +1954,29 @@ browser profile. Install Chromium once with
 `cd frontend && node node_modules/@playwright/test/cli.js install chromium`, then
 run `deno task verify e2e` from the repository root. CI installs Chromium itself.
 For a locally installed Chrome, set `PLAYWRIGHT_CHANNEL=chrome`.
+
+### Telegram Archive
+
+See [Messenger setup](docs/MESSENGER_SYSTEM.md#telegram-archive) for the
+private reader configuration, Jobs controls and database boundaries.
+The backend bind mount supplies the optional file in dev. After a credential
+rotation, reload the backend to clear its in-memory Viewer sessions.
+The private file identifies the local provider with `"local": "mac"` or
+`"local": "bastion"`. Each server stores its own selection in the archive
+database. The server checks for work every minute when workers are enabled
+and alternates between full imports. A disconnected provider cannot serve
+previously issued media tickets or receive new sync tasks.
+
+Messenger, Search, Timeline and person pages request Telegram status with
+`includeMessageCount: false` to avoid scanning the message index. Jobs and
+Settings request the full status. If an exact count exceeds its 2.5-second
+MongoDB limit, the response omits `messages` and the UI reports the count
+as unavailable. Chat controls remain usable.
+
+Run the isolated backend tests with
+`cd backend && deno run --frozen -A --deny-read=.env,../.env,.env.telegram.local.json app/tests/run-backend-tests.ts app/lib/telegram/normalize.test.ts app/lib/telegram/read.test.ts app/lib/telegram/related.test.ts app/lib/telegram/sync.test.ts app/lib/telegram/providers.test.ts`.
+The browser fixtures in `frontend/e2e/telegramArchive.spec.ts` and
+`frontend/e2e/telegramDiscovery.spec.ts` use fictional messages.
 
 ### Reitti GPS synchronization
 

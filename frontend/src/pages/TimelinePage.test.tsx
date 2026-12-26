@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,8 @@ vi.hoisted(() => {
 });
 
 const mocks = vi.hoisted(() => ({
+  telegram: vi.fn(),
+  timelineBounds: vi.fn(),
   zoomTo: vi.fn(),
   setRange: vi.fn(),
   fetchTimeZones: vi.fn(),
@@ -32,14 +35,16 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
+
 vi.mock("@/lib/api", () => ({
   api: { callResource: vi.fn() },
 }));
+vi.mock("@/lib/telegramArchive", () => ({ telegram: mocks.telegram }));
 vi.mock("sonner", () => ({
   toast: { error: mocks.toastError },
 }));
 vi.mock("@/hooks/useTimeline", () => ({
-  useTimeline: () => ({
+  useTimeline: (bounds: unknown) => (mocks.timelineBounds(bounds), {
     containerRef: vi.fn(),
     dimensions: { width: 800, height: 100 },
     transform: {},
@@ -133,13 +138,38 @@ function LocationProbe() {
 function renderTimeline(entry: string) {
   return render(
     <StrictMode>
-      <MemoryRouter initialEntries={[entry]}>
-        <TimelinePage />
-        <LocationProbe />
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={[entry]}>
+          <TimelinePage />
+          <LocationProbe />
+        </MemoryRouter>
+      </QueryClientProvider>
     </StrictMode>,
   );
 }
+
+describe("Timeline Telegram history", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useTrackVisibilityStore.setState({visibleTracks:["objects"]});
+  });
+  it("includes earlier messages in the navigation bounds when Telegram is visible", async () => {
+    mockCallResource.mockResolvedValue({start:"2025-01-01",end:"2025-06-01"});
+    mocks.telegram.mockImplementation((action: string) => action === "status"
+      ? { sources: [
+        {source:"bastion", configured:true, enabled: false},
+        {source:"mac", configured:true, isDefault:true},
+      ] }
+      : {start:"2018-03-09",end:"2023-04-12"});
+    renderTimeline("/timeline?track=telegram");
+    await waitFor(() => expect(mocks.timelineBounds).toHaveBeenCalledWith({
+      start: new Date("2018-03-09"), end: new Date("2025-06-01"),
+    }));
+    expect(useTrackVisibilityStore.getState().isVisible("telegram")).toBe(true);
+    expect(mocks.telegram).toHaveBeenCalledWith("bounds", {source:"mac"}, expect.anything());
+    expect(mocks.telegram).not.toHaveBeenCalledWith("bounds", {source:"bastion"}, expect.anything());
+  });
+});
 
 describe("Timeline photo deep link", () => {
   beforeEach(() => {

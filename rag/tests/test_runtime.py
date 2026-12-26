@@ -408,7 +408,7 @@ async def test_search_diversifies_evidence_by_chat_or_recording(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_search_fails_closed_when_canonical_revalidation_is_unavailable(tmp_path) -> None:
+async def test_retrieval_fails_closed_when_canonical_revalidation_is_unavailable(tmp_path) -> None:
     runtime, mongo, _vectors = manager(tmp_path)
     await runtime.start()
     await rebuild(runtime)
@@ -417,6 +417,8 @@ async def test_search_fails_closed_when_canonical_revalidation_is_unavailable(tm
         raise RuntimeError("MongoDB unavailable")
 
     mongo.get_documents = unavailable  # type: ignore[method-assign]
+    with pytest.raises(CanonicalSourceUnavailable):
+        await runtime.list_chunks(kind=None, source_id=None, limit=10, offset=0)
     with pytest.raises(CanonicalSourceUnavailable, match="MongoDB unavailable"):
         await runtime.search(
             query="deadline",
@@ -812,6 +814,60 @@ async def test_chunk_inspection_is_filterable_and_paginated(tmp_path) -> None:
     response = await runtime.list_chunks(kind="message", source_id="m1", limit=1, offset=0)
     assert response["total"] == 1
     assert response["items"][0]["source"]["uri"] == "/chat/chat-1"
+
+
+@pytest.mark.asyncio
+async def test_paused_index_never_returns_revoked_or_stale_telegram_messages(tmp_path) -> None:
+    docs = documents()
+    chat = "tg-" + "a" * 24
+    revoked, edited, current = ["tm-" + letter * 24 for letter in "abc"]
+    docs["messages"] = [
+        {
+            "_id": mid,
+            "platform": "telegram",
+            "chatId": chat,
+            "telegramProjection": True,
+            "text": f"deadline {mid}",
+        }
+        for mid in (revoked, edited, current)
+    ]
+    runtime, mongo, vectors = manager(tmp_path, docs)
+    await runtime.start()
+    await rebuild(runtime)
+    runtime.pause()
+    mongo.delete("messages", revoked)
+    mongo.replace("messages", edited, {**docs["messages"][1], "text": "new revision"})
+    collection = runtime.state.active_projection()["collectionName"]
+    point = next(
+        point
+        for point in vectors.collections[collection].values()
+        if point.payload["source"]["id"] == current
+    )
+    point.payload["text"] = "stale payload"
+    point.payload["source"]["uri"] = "/stale"
+
+    for mid in (revoked, edited):
+        page = await runtime.list_chunks(kind="message", source_id=mid, limit=1, offset=0)
+        assert page["items"] == []
+
+    chunks = await runtime.list_chunks(kind=None, source_id=None, limit=10, offset=0)
+    messages = [item for item in chunks["items"] if item["source"]["kind"] == "message"]
+    results = await runtime.search(
+        query="deadline",
+        mode="lexical",
+        kinds=["message"],
+        start=None,
+        end=None,
+        limit=5,
+        min_score=0.1,
+    )
+    for items in (messages, results["results"]):
+        assert [item["text"] for item in items] == [f"deadline {current}"]
+        assert items[0]["source"]["uri"] == f"/messaging/{chat}?messageId={current}"
+
+    point.payload["chunk"]["content_hash"] = "previous revision"
+    page = await runtime.list_chunks(kind="message", source_id=current, limit=1, offset=0)
+    assert page["items"] == []
 
 
 @pytest.mark.asyncio

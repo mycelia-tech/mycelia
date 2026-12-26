@@ -37,6 +37,14 @@ verified operation; see [access-log recovery](DEVELOPMENT.md#access-log-memory-a
 - Audio recording, playback (0.5x–3x speed, volume up to 300%), and WAV export.
 - Pipeline monitoring UI with real-time session tracking and error handling.
 
+- **Speakers** lists conversations and clips for each voice. Filter loaded
+  clips by words, title, local date or manual confirmation. Open the recording,
+  Timeline or a map around the clip. **Context** may include nearby speakers.
+  **Link to a person** connects a voice to an existing person card and its
+  Telegram links. Check the person before linking.
+- **Search → Local text** searches stored objects, transcripts, photo descriptions
+  and OCR without a query embedding or a running RAG service.
+
 ### Interactive Timeline
 
 - D3.js-powered multi-track timeline with zoom and pan.
@@ -276,6 +284,10 @@ verified operation; see [access-log recovery](DEVELOPMENT.md#access-log-memory-a
 
 ### Integrations
 
+- [Telegram Archive](docs/MESSENGER_SYSTEM.md#telegram-archive) for read-only
+  chat history, voice transcripts, local search, Timeline and People. Media
+  streams on demand. Choose the default archive per server and enable full
+  history or on-demand access independently. AI starts disabled for every chat.
 - Messenger platform import (Telegram, Signal).
 - LLM provider configuration with model aliases (small / medium / large),
   independent host/catalog checks, and fixed or automatic live-model selection.

@@ -69,6 +69,7 @@ Deno.test("a stale profile snapshot is unclassified without hiding the active se
   });
   assertEquals(stale.validity, "stale");
   assertEquals(stale.selectedProfileState, "unclassified");
+  assertEquals(activeProjectionIdentity({ modelSet, projection }).validity, "stale");
 
   const unaffected = activeProjectionIdentity({
     modelSet,

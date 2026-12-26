@@ -1,5 +1,7 @@
 import { useMemorySearch } from "@/modules/search/useMemorySearch";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { LocalArchiveSearch } from "@/modules/search/LocalArchiveSearch";
+import { TelegramSearch } from "@/modules/search/TelegramSearch";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -50,9 +52,9 @@ const SOURCE_KINDS = [
 ];
 
 const MODE_COPY: Record<RagSearchMode, string> = {
-  hybrid: "Find matches by meaning and exact words.",
-  semantic: "Find related ideas, even when the wording differs.",
-  lexical: "Find exact terms and distinctive names.",
+  hybrid: "Match meaning and keywords.",
+  semantic: "Match related ideas.",
+  lexical: "Match exact words and names.",
 };
 
 function displayDate(value?: string): string | null {
@@ -226,6 +228,35 @@ function ResultCard(
 }
 
 export default function SearchPage() {
+  const [params] = useSearchParams();
+  const archive = params.get("tab") === "telegram";
+  const local = params.get("tab") === "local";
+  const q = params.get("q") ?? "";
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Search the archive</h1>
+        <nav aria-label="Search source" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+          <Button asChild size="sm" variant={!archive && !local ? "outline" : "ghost"}>
+            <Link aria-current={!archive && !local ? "page" : undefined} to="/search">Memories</Link>
+          </Button>
+          <Button asChild size="sm" variant={local ? "outline" : "ghost"}>
+            <Link aria-current={local ? "page" : undefined} to={"/search?"+new URLSearchParams({tab:"local",q})}>Local text</Link>
+          </Button>
+          <Button asChild size="sm" variant="ghost">
+            <Link to={"/speakers?" + new URLSearchParams({ q: params.get("q") ?? "" })}>Search selected voice</Link>
+          </Button>
+          <Button asChild size="sm" variant={archive ? "outline" : "ghost"}>
+            <Link aria-current={archive ? "page" : undefined} to={q ? "/search?"+new URLSearchParams({tab:"telegram",q,remote:"0"}) : "/search?tab=telegram"}>Telegram</Link>
+          </Button>
+        </nav>
+      </div>
+      {local ? <LocalArchiveSearch /> : archive ? <TelegramSearch key={params.toString()} /> : <MemorySearch />}
+    </div>
+  );
+}
+
+function MemorySearch() {
   const { form, setField, submit, response, loading, error } =
     useMemorySearch();
   const {
@@ -271,18 +302,7 @@ export default function SearchPage() {
   const results = response?.results ?? [];
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
-      <div className="space-y-2">
-        <div className="flex items-center gap-2">
-          <Search className="h-6 w-6 text-primary" />
-          <h1 className="text-3xl font-bold tracking-tight">Smart Search</h1>
-        </div>
-        <p className="max-w-3xl text-muted-foreground">
-          Find messages, recordings, photos, and memories. Open a result to see
-          its original source and time context.
-        </p>
-      </div>
-
+    <div className="space-y-4">
       <Card>
         <CardContent className="p-4 sm:p-5">
           <form
@@ -295,24 +315,25 @@ export default function SearchPage() {
               submit();
             }}
           >
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="min-w-0 flex-1 space-y-2">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 sm:grid-cols-[minmax(0,1fr)_10rem_auto]">
+              <div className="col-span-2 grid min-w-0 gap-2 sm:col-span-1">
                 <Label htmlFor="rag-query">Question or phrase</Label>
                 <Input
                   id="rag-query"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="What did we decide about the migration?"
+                  className="h-10"
+                  placeholder="Search your memories…"
                   autoComplete="off"
                 />
               </div>
-              <div className="space-y-2 sm:w-44">
+              <div className="grid min-w-0 gap-2">
                 <Label htmlFor="rag-mode">Search mode</Label>
                 <Select
                   value={mode}
                   onValueChange={(value) => setMode(value as RagSearchMode)}
                 >
-                  <SelectTrigger id="rag-mode" aria-label="Search mode">
+                  <SelectTrigger className="h-10" id="rag-mode" aria-label="Search mode" aria-describedby="mode-hint">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -325,7 +346,7 @@ export default function SearchPage() {
               <div className="flex items-end">
                 <Button
                   type="submit"
-                  className="w-full sm:w-auto"
+                  className="h-10 px-3 sm:px-5"
                   disabled={loading}
                 >
                   {loading
@@ -336,7 +357,7 @@ export default function SearchPage() {
               </div>
             </div>
 
-            <p className="text-sm text-muted-foreground">{MODE_COPY[mode]}</p>
+            <p id="mode-hint" className="text-sm text-muted-foreground">{MODE_COPY[mode]}</p>
             <details className="group rounded-lg border bg-muted/25">
               <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                 <SlidersHorizontal className="h-4 w-4 shrink-0" />
@@ -352,7 +373,7 @@ export default function SearchPage() {
                 <div className="grid gap-4 lg:grid-cols-[1fr_1.1fr_8rem]">
                   <fieldset className="space-y-2">
                     <legend className="text-sm font-medium">Source kinds</legend>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid gap-2 min-[400px]:grid-cols-2">
                       {SOURCE_KINDS.map((option) => (
                         <label
                           key={option.value}
@@ -369,7 +390,7 @@ export default function SearchPage() {
                       ))}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      No selection searches every indexed source.
+                      Leave blank to search all sources.
                     </p>
                   </fieldset>
 
@@ -422,7 +443,7 @@ export default function SearchPage() {
                       autoComplete="off"
                     />
                     <p className="text-xs text-muted-foreground">
-                      Comma-separated canonical message platform IDs.
+                      Separate platform IDs with commas.
                     </p>
                   </div>
                   <div className="space-y-2">
@@ -433,11 +454,11 @@ export default function SearchPage() {
                       id="rag-sender-ids"
                       value={senderIds}
                       onChange={(event) => setSenderIds(event.target.value)}
-                      placeholder="Canonical messages.senderId values"
+                      placeholder="Sender IDs"
                       autoComplete="off"
                     />
                     <p className="text-xs text-muted-foreground">
-                      Comma-separated IDs; this is not a voice-profile filter.
+                      Separate message sender IDs with commas.
                     </p>
                   </div>
                 </div>
@@ -516,6 +537,7 @@ export default function SearchPage() {
             <div>
               <p className="font-medium">Knowledge search is unavailable</p>
               <p className="mt-1 text-muted-foreground">{error}</p>
+              <Link className="mt-2 inline-block font-medium text-primary hover:underline" to={"/search?"+new URLSearchParams({tab:"local",q:query})}>Search local text without filters</Link>
             </div>
           </div>
         )}

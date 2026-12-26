@@ -21,6 +21,7 @@ import {
   VoiceDetectionTrack,
 } from "./tracks";
 import { PHOTOS_CONFIG, PhotosTrack } from "./tracks/PhotosTrack";
+import { TELEGRAM_CONFIG, TelegramTrack } from "./tracks/TelegramTrack";
 import type { PhotoTimelineFocus } from "@/lib/photoTimelineDeepLink";
 import { TrackHeader } from "./tracks/TrackHeader";
 import { LOCATIONS_CONFIG, LocationTrack } from "./tracks/LocationTrack";
@@ -56,6 +57,7 @@ const TRACK_COMPONENTS: Record<TrackId, React.ComponentType<any>> = {
   "objects": () => null, // Handled separately
   "locations": () => null, // Handled separately
   "photos": PhotosTrack,
+  "telegram": TelegramTrack,
 };
 
 const TRACK_CONFIGS: Record<TrackId, { label: string; color: string }> = {
@@ -68,6 +70,7 @@ const TRACK_CONFIGS: Record<TrackId, { label: string; color: string }> = {
   "objects": { label: "Objects", color: "#6b7280" },
   "locations": LOCATIONS_CONFIG,
   "photos": PHOTOS_CONFIG,
+  "telegram": TELEGRAM_CONFIG,
 };
 
 // Stable list of histogram track IDs
@@ -79,6 +82,7 @@ const HISTOGRAM_TRACK_IDS: TrackId[] = [
   "diarization-coverage",
   "diarizations",
   "photos",
+  "telegram",
 ];
 
 export const MultiTrackTimeline = memo(function MultiTrackTimeline({
@@ -221,6 +225,7 @@ export const MultiTrackTimeline = memo(function MultiTrackTimeline({
                 width={width}
                 height={height}
                 items={items}
+                {...(trackId === "telegram" ? { zoomTo: timeline.zoomTo } : {})}
                 {...(trackId === "photos"
                   ? { focusedPhoto, onFocusedPhotoDismiss }
                   : {})}

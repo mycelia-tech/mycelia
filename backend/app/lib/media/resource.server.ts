@@ -214,6 +214,7 @@ const mediaRequestSchema = z.discriminatedUnion("action", [
   listAssetsSchema,
   getAssetSchema,
   searchSchema,
+  searchSchema.extend({ action: z.literal("search-local") }),
   retrySchema,
   processAssetSchema,
   testConnectorSchema,
@@ -3275,8 +3276,11 @@ export class MediaResource implements Resource<MediaRequest, unknown> {
         };
       }
 
+      case "search-local":
       case "search": {
-        const semanticAssets = await db.collection<any>("media_assets").find(
+        // Local archive search must never request a query embedding or reserve budget.
+        const localOnly = input.action === "search-local";
+        const semanticAssets = localOnly ? [] : await db.collection<any>("media_assets").find(
           { owner: auth.principal },
           {
             projection: {
@@ -3289,7 +3293,7 @@ export class MediaResource implements Resource<MediaRequest, unknown> {
           },
         ).sort({ updatedAt: -1, _id: -1 }).limit(1_000).toArray();
         const semanticAssetIds = semanticAssets.map((asset) => asset._id);
-        const visualDocs = await db.collection<any>(
+        const visualDocs = localOnly ? [] : await db.collection<any>(
           "media_visual_descriptions",
         ).find({ active: true, assetId: { $in: semanticAssetIds } }, {
           projection: {
@@ -3304,7 +3308,7 @@ export class MediaResource implements Resource<MediaRequest, unknown> {
         let semanticHits: Array<any & { semanticScore: number }> = [];
         let semanticUsage: Record<string, unknown> | null = null;
         let semanticWarning: string | null = null;
-        if (visualDocs.length > 0 && config.enabled && config.activeProfileId) {
+        if (!localOnly && visualDocs.length > 0 && config.enabled && config.activeProfileId) {
           let profile: MediaRecognitionProfile | undefined;
           try {
             profile = selectProfile(config);

@@ -27,6 +27,7 @@ export type SpeakerIdentitySourceIndex = {
   recoveryWaiting: boolean;
   lastProgressAt: Date | string | null;
   error: string | null;
+  blockedAt?: Date | string | null;
 };
 
 export type SpeakerIdentityPreflight = {
@@ -52,7 +53,12 @@ export type SpeakerIdentityPreflight = {
     targetPrecision?: number | null;
     maxRangeHours?: number | null;
   };
-  coverageRepair?: EmptyActivationRepairPreview | null;
+  coverageRepair?: EmptyActivationRepairPreview | {
+    runId: string;
+    status: "preview_required";
+    repairable: null;
+    summary: string;
+  } | null;
   sourceIndex: SpeakerIdentitySourceIndex;
   sourceSnapshot?: {
     buildId: string;

@@ -1,3 +1,4 @@
+import { DEFAULT_MAP_ROUTE_DISPLAY } from "@/stores/settingsStore";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMap } from "react-leaflet";
@@ -841,6 +842,8 @@ const MapPage = () => {
         }}
       />
       <LocationConflictReviewDialog
+        gapDistanceM={DEFAULT_MAP_ROUTE_DISPLAY.gapDistanceM}
+        gapMinutes={DEFAULT_MAP_ROUTE_DISPLAY.gapMinutes}
         open={conflictsOpen}
         onOpenChange={setConflictsOpen}
       />

@@ -20,6 +20,7 @@ export { PHOTOS_CONFIG, PhotosTrack } from "./PhotosTrack";
 
 import type { Track } from "@/types/tracks";
 import { LOCATIONS_CONFIG, LocationTrack } from "./LocationTrack";
+import { TELEGRAM_CONFIG, TelegramTrack } from "./TelegramTrack";
 import { PHOTOS_CONFIG, PhotosTrack } from "./PhotosTrack";
 import {
   VOICE_DETECTION_CONFIG,
@@ -49,5 +50,6 @@ export const TRACK_REGISTRY: Track[] = [
   },
   { config: DIARIZATIONS_CONFIG, component: DiarizationsTrack },
   { config: LOCATIONS_CONFIG, component: LocationTrack },
+  { config: TELEGRAM_CONFIG, component: TelegramTrack },
   { config: PHOTOS_CONFIG, component: PhotosTrack },
 ];

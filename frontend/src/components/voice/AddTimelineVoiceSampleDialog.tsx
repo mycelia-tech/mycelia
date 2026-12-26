@@ -1,3 +1,4 @@
+import { SelectionQuality, type ReviewScores } from "./SelectionQuality";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -53,8 +54,13 @@ interface AddTimelineVoiceSampleDialogProps {
   startDate: Date;
   endDate: Date;
   originalId?: string;
+  segmentId?: string;
+  reviewScores?: ReviewScores;
   source?: "timeline_selection" | "review_selection";
   initialProfileId?: string | null;
+  fixedProfile?: VoiceProfileAttachTarget;
+  beforeSave?: () => Promise<void>;
+  requireExplicitProfile?: boolean;
   onProfileSelected?: (profileId: string) => void;
 }
 
@@ -76,8 +82,13 @@ export function AddTimelineVoiceSampleDialog({
   startDate,
   endDate,
   originalId,
+  segmentId,
+  reviewScores,
   source = "timeline_selection",
   initialProfileId,
+  fixedProfile,
+  beforeSave,
+  requireExplicitProfile = false,
   onProfileSelected,
 }: AddTimelineVoiceSampleDialogProps) {
   const queryClient = useQueryClient();
@@ -111,13 +122,16 @@ export function AddTimelineVoiceSampleDialog({
   const { data: profiles = [], isLoading, error } = useQuery<ProfileDocument[]>(
     {
       queryKey: ["speaker_profiles", "timeline-sample"],
-      enabled: open,
+      enabled: open && !fixedProfile,
       queryFn: () =>
         callResource("mongo", {
           action: "find",
           collection: "speaker_profiles",
-          query: {},
-          options: { sort: { is_primary: -1, name: 1 } },
+          query: { lifecycleStatus: { $ne: "archived" }, archivedAt: null },
+          options: {
+            sort: { is_primary: -1, name: 1 },
+            projection: { name: 1, is_primary: 1 },
+          },
         }) as Promise<ProfileDocument[]>,
     },
   );
@@ -133,7 +147,9 @@ export function AddTimelineVoiceSampleDialog({
   );
 
   useEffect(() => {
-    if (!open || profileId || profiles.length === 0) return;
+    if (!open || profileId || profiles.length === 0 || requireExplicitProfile) {
+      return;
+    }
     const preferred = profiles.find((profile) =>
       getProfileDocumentId(profile) === initialProfileId
     ) ?? orderedProfiles[0] ??
@@ -141,11 +157,20 @@ export function AddTimelineVoiceSampleDialog({
         profile.is_primary
       ) ?? profiles[0];
     setProfileId(getProfileDocumentId(preferred));
-  }, [initialProfileId, open, orderedProfiles, profileId, profiles]);
+  }, [
+    initialProfileId,
+    open,
+    orderedProfiles,
+    profileId,
+    profiles,
+    requireExplicitProfile,
+  ]);
 
   useEffect(() => {
-    if (open && !isLoading && profiles.length === 0) setProfileMode("new");
-  }, [isLoading, open, profiles.length]);
+    if (!fixedProfile && open && !isLoading && profiles.length === 0) {
+      setProfileMode("new");
+    }
+  }, [isLoading, open, profiles.length, fixedProfile]);
 
   const selectedProfile = useMemo(() => {
     const profile = profiles.find((item) =>
@@ -164,9 +189,10 @@ export function AddTimelineVoiceSampleDialog({
       if (selectionProblem) throw new Error(selectionProblem);
       let uploaded = savedSample;
       if (!uploaded) {
-        let target = selectedProfile;
+        await beforeSave?.();
+        let target = fixedProfile ?? selectedProfile;
         let createdProfile = false;
-        if (profileMode === "new") {
+        if (!fixedProfile && profileMode === "new") {
           const name = newProfileName.trim();
           if (!name) throw new Error("Enter a name for the new speaker.");
           const profile = await callResource("speaker-segments", {
@@ -294,12 +320,11 @@ export function AddTimelineVoiceSampleDialog({
         else closeDialog();
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add selection as voice sample</DialogTitle>
           <DialogDescription>
-            Saves this audio clip in the selected profile, then rebuilds that
-            profile embedding. The source interval stays attached for review.
+            Saving links this clip to the speaker and rebuilds their voice profile.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
@@ -310,68 +335,83 @@ export function AddTimelineVoiceSampleDialog({
               {durationSeconds.toFixed(1)} seconds selected
             </div>
           </div>
-          <div className="space-y-2">
-            <Label>Speaker</Label>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant={profileMode === "existing" ? "default" : "outline"}
-                onClick={() => setProfileMode("existing")}
-                disabled={profiles.length === 0 || addSample.isPending ||
-                  Boolean(savedSample)}
-              >
-                Existing profile
-              </Button>
-              <Button
-                type="button"
-                variant={profileMode === "new" ? "default" : "outline"}
-                onClick={() => setProfileMode("new")}
-                disabled={addSample.isPending || Boolean(savedSample)}
-              >
-                New speaker
-              </Button>
-            </div>
-            {profileMode === "existing"
-              ? (
-                <Select
-                  value={profileId}
-                  onValueChange={setProfileId}
-                  disabled={isLoading || addSample.isPending ||
-                    Boolean(savedSample)}
-                >
-                  <SelectTrigger>
-                    <SelectValue
-                      placeholder={isLoading
-                        ? "Loading profiles…"
-                        : "Select profile"}
+          {!selectionProblem && open && !savedSample && (
+            <SelectionQuality
+              originalId={sourceOriginalId}
+              segmentId={segmentId}
+              start={startDate}
+              end={endDate}
+              profile={fixedProfile ?? (profileMode === "existing" ? selectedProfile : null)}
+              review={reviewScores}
+            />
+          )}
+          {fixedProfile
+            ? <p className="font-medium">Speaker · {fixedProfile.name}</p>
+            : (
+              <div className="space-y-2">
+                <Label>Speaker</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={profileMode === "existing" ? "default" : "outline"}
+                    onClick={() => setProfileMode("existing")}
+                    disabled={profiles.length === 0 || addSample.isPending ||
+                      Boolean(savedSample)}
+                  >
+                    Existing profile
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={profileMode === "new" ? "default" : "outline"}
+                    onClick={() => setProfileMode("new")}
+                    disabled={addSample.isPending || Boolean(savedSample)}
+                  >
+                    New speaker
+                  </Button>
+                </div>
+                {profileMode === "existing"
+                  ? (
+                    <Select
+                      value={profileId}
+                      onValueChange={setProfileId}
+                      disabled={isLoading || addSample.isPending ||
+                        Boolean(savedSample)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue
+                          placeholder={isLoading
+                            ? "Loading profiles…"
+                            : "Select profile"}
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {orderedProfiles.filter(getProfileDocumentId).map((
+                          profile,
+                        ) => (
+                          <SelectItem
+                            key={getProfileDocumentId(profile)}
+                            value={getProfileDocumentId(profile)}
+                          >
+                            {profile.name}
+                            {profile.is_primary ? " — My Voice" : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )
+                  : (
+                    <Input
+                      value={newProfileName}
+                      onChange={(event) =>
+                        setNewProfileName(event.target.value)}
+                      placeholder="Speaker name, e.g. Andrew Kislov"
+                      disabled={addSample.isPending || Boolean(savedSample)}
+                      aria-label="New speaker name"
+                      autoFocus
                     />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {orderedProfiles.filter(getProfileDocumentId).map((
-                      profile,
-                    ) => (
-                      <SelectItem
-                        key={getProfileDocumentId(profile)}
-                        value={getProfileDocumentId(profile)}
-                      >
-                        {profile.name}
-                        {profile.is_primary ? " — My Voice" : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )
-              : (
-                <Input
-                  value={newProfileName}
-                  onChange={(event) => setNewProfileName(event.target.value)}
-                  placeholder="Speaker name, e.g. Andrew Kislov"
-                  disabled={addSample.isPending || Boolean(savedSample)}
-                  aria-label="New speaker name"
-                  autoFocus
-                />
-              )}
-          </div>
+                  )}
+              </div>
+            )}
           {(selectionProblem || error) && (
             <p className="text-sm text-destructive">
               {selectionProblem ?? "Voice profiles could not be loaded."}
@@ -403,7 +443,7 @@ export function AddTimelineVoiceSampleDialog({
           <Button
             onClick={() => addSample.mutate()}
             disabled={addSample.isPending || Boolean(selectionProblem) ||
-              (!savedSample && (profileMode === "existing"
+              (!savedSample && !fixedProfile && (profileMode === "existing"
                 ? !selectedProfile
                 : !newProfileName.trim()))}
           >

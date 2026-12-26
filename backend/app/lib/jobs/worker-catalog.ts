@@ -240,6 +240,22 @@ export const WORKER_CATALOG: readonly CatalogDefinition[] = [
     },
   ),
   pipeline(
+    "telegram_archive_sync",
+    "Telegram Archive",
+    "Reads archive history, refreshes recent chats and verifies message coverage.",
+    237,
+    {
+      section: "maintenance",
+      capabilities: {
+        manualRun: true,
+        pause: true,
+        schedule: false,
+        concurrency: false,
+        batchSize: false,
+      },
+    },
+  ),
+  pipeline(
     "location_processing",
     "Location processing",
     "Builds movement and timezone records from GPS points.",

@@ -26,6 +26,9 @@ const FeatureFlagsPage = lazy(() =>
 );
 const AccessLogPage = lazy(() => import("./pages/settings/AccessLogPage"));
 const WorkersPage = lazy(() => import("./pages/settings/WorkersPage"));
+const TelegramArchiveSettingsPage = lazy(() =>
+  import("./pages/settings/TelegramArchiveSettingsPage.tsx")
+);
 const MapsSettingsPage = lazy(() =>
   import("./pages/settings/MapsSettingsPage")
 );
@@ -72,6 +75,7 @@ const JobsPage = lazy(() => import("./pages/JobsPage"));
 const JobDetailPage = lazy(() => import("./pages/JobDetailPage"));
 const CreateJobPage = lazy(() => import("./pages/CreateJobPage"));
 const ConversationsPage = lazy(() => import("./pages/ConversationsPage"));
+const SpeakersPage = lazy(() => import("./pages/SpeakersPage"));
 const AudioPipelinePage = lazy(() => import("./pages/AudioPipelinePage"));
 const SummaryHistoryPage = lazy(() => import("./pages/SummaryHistoryPage"));
 const MediaPage = lazy(() => import("./pages/MediaPage"));
@@ -175,6 +179,11 @@ export const router = createBrowserRouter([
       {
         path: "transcript",
         element: page(<TranscriptPage />),
+        errorElement: <RouteError />,
+      },
+      {
+        path: "speakers",
+        element: page(<SpeakersPage />),
         errorElement: <RouteError />,
       },
       {
@@ -304,6 +313,11 @@ export const router = createBrowserRouter([
           {
             path: "workers/:workerType",
             element: page(<WorkerDetailPage />),
+            errorElement: <RouteError />,
+          },
+          {
+            path: "telegram-archive",
+            element: page(<TelegramArchiveSettingsPage />),
             errorElement: <RouteError />,
           },
           {

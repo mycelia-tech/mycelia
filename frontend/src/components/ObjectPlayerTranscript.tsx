@@ -182,7 +182,7 @@ export function ObjectPlayerTranscript({ timeRange, height, minHeight = 300, max
 
   const currentSegmentRef = useRef<HTMLDivElement>(null);
   const lastScrolledIndex = useRef<number>(-1);
-  const scrollTimeoutRef = useRef<number | null>(null);
+  const scrollTimeoutRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
 
   // Parse dates

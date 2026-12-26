@@ -4,6 +4,9 @@
 !myceliasdk/
 !myceliasdk/**
 
+backend/.env
+backend/.env.*
+
 backend/node_modules/
 backend/**/__pycache__/
 backend/.ruff_cache/

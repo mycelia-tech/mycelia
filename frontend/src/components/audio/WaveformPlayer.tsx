@@ -1,3 +1,4 @@
+import { measureVoiceSampleSignal } from "@/lib/voiceSampleSignal";
 import {
   forwardRef,
   useCallback,
@@ -58,6 +59,7 @@ export function preloadWaveformAudio(audioUrl: string): void {
 }
 
 interface WaveformPlayerProps {
+  showSignal?: boolean;
   audioUrl: string;
   duration?: number;
   className?: string;
@@ -78,6 +80,7 @@ export const WaveformPlayer = forwardRef<
 >(function WaveformPlayer(
   {
     audioUrl,
+    showSignal = false,
     duration: initialDuration,
     className,
     autoPlay = false,
@@ -91,6 +94,7 @@ export const WaveformPlayer = forwardRef<
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(initialDuration || 0);
+  const [signal, setSignal] = useState<ReturnType<typeof measureVoiceSampleSignal>>(null);
   const [waveformData, setWaveformData] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -150,6 +154,7 @@ export const WaveformPlayer = forwardRef<
     setCurrentTime(0);
     setDuration(initialDuration || 0);
     setWaveformData([]);
+    setSignal(null);
 
     const loadAudio = async () => {
       setIsLoading(true);
@@ -220,6 +225,11 @@ export const WaveformPlayer = forwardRef<
           return;
         }
 
+        if (showSignal) {
+          const channels = Array.from({ length: audioBuffer.numberOfChannels }, (_, channel) => audioBuffer.getChannelData(channel));
+          setSignal(measureVoiceSampleSignal(channels));
+        }
+
         // Extract waveform peaks
         const channelData = audioBuffer.getChannelData(0);
         const samples = 100; // Number of bars in waveform
@@ -281,7 +291,7 @@ export const WaveformPlayer = forwardRef<
         cancelAnimationFrame(animationRef.current);
       }
     };
-  }, [audioUrl, initialDuration, playbackId]);
+  }, [audioUrl, initialDuration, playbackId, showSignal]);
 
   useEffect(() => {
     if (!isLoading && autoPlay) {
@@ -378,7 +388,7 @@ export const WaveformPlayer = forwardRef<
   }
 
   return (
-    <div className={cn("flex items-center gap-2", className)}>
+    <div className={cn("flex items-center gap-2", showSignal && "flex-wrap", className)}>
       <Button
         variant="ghost"
         size="icon"
@@ -423,6 +433,12 @@ export const WaveformPlayer = forwardRef<
       <span className="text-xs text-muted-foreground shrink-0 w-16 text-right">
         {formatTime(currentTime)} / {formatTime(duration)}
       </span>
+      {showSignal && signal && (
+        <span className="basis-full text-xs text-muted-foreground">
+          {signal.rmsDb === null ? "Silent sample" : `Level ${signal.rmsDb.toFixed(1)} dBFS RMS · Peak ${signal.peakDb?.toFixed(1)} dBFS`}
+          {signal.nearLimitPercent > 0 && ` · Near full scale ${signal.nearLimitPercent.toPrecision(2)}%`}
+        </span>
+      )}
     </div>
   );
 });

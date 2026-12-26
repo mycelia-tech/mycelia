@@ -280,7 +280,25 @@ const MapExperiencePage = () => {
       undefined,
     [location.search],
   );
-  const { start, end, setRange } = useTimelineRange();
+  const range = useTimelineRange();
+  const { setRange } = range;
+  // Read a new SPA entry before starting any history queries. Once applied,
+  // the timeline store owns subsequent changes from the range picker.
+  const appliedEntry = useRef<string | null>(null);
+  const entry = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    const from = Number(params.get("start")), until = Number(params.get("end"));
+    if (!params.has("start") || !params.has("end") || !(until > from) ||
+      !Number.isFinite(+new Date(from)) || !Number.isFinite(+new Date(until))) return null;
+    return { start: new Date(from), end: new Date(until) };
+  }, [location.search]);
+  const { start, end } = entry && appliedEntry.current !== location.key ? entry : range;
+  useEffect(() => {
+    if (appliedEntry.current === location.key) return;
+    appliedEntry.current = location.key;
+    if (entry) setRange(entry.start, entry.end);
+    setCursorTime(readMapUrlState().at);
+  }, [entry, location.key, setRange]);
   const [gapDistanceM, setGapDistanceM] = useState(initialUrl.gapDistanceM);
   const [gapMinutes, setGapMinutes] = useState(initialUrl.gapMinutes);
   const { routeOpacity, gapOpacity } = useSettingsStore(

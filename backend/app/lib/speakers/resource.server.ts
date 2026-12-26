@@ -1,8 +1,13 @@
+import { withPersonLocks } from "../objects/person-lock.ts";
+import { searchVoicePage } from "@myceliasdk/voice-search.ts";
+import { archiveReview, skipArchiveClip } from "./archive-review.ts";
+import { discoveryTurns, groupUnknownTurns, linkVoicePerson, participantActivity, participantId, participantTurns } from "./participants.ts";
+import { previewVoiceQuality, previewTurnSimilarity } from "./preview-quality.server.ts";
 import { ObjectId } from "bson";
 import { z } from "zod";
 import { type Auth } from "@/lib/auth/core.server.ts";
 import { type Resource } from "@/lib/auth/resources.ts";
-import { getMongoResource } from "@/lib/mongo/core.server.ts";
+import { getMongoResource, withMongoUpdateTransaction } from "@/lib/mongo/core.server.ts";
 import { zDateOrString } from "@myceliasdk/zod-json-schema.ts";
 import {
   applyManualIdentityProjection,
@@ -86,6 +91,7 @@ import {
   identitySourceSnapshotMatches,
   markIdentitySourceIndexCounting,
   reconcileIdentitySourceIndexReservations,
+  resumeBlockedSourceIndex,
   SPEAKER_IDENTITY_SOURCE_INDEX,
   SPEAKER_IDENTITY_SOURCE_INDEX_ID,
   SPEAKER_IDENTITY_SOURCE_PARTITIONS,
@@ -271,6 +277,32 @@ export function frozenIdentitySourceCeiling(
 }
 
 export const speakerSegmentsRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("archive-review") }),
+  z.object({ action: z.literal("resume-source-index"), blockedAt: zDateOrString() }),
+  z.object({
+    action: z.literal("skip-archive-clip"),
+    reviewId: objectId,
+    segmentId: objectId,
+    skipped: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("link-person"),
+    profileId: objectId,
+    personId: objectId.nullable(),
+    previousPersonId: objectId.nullable(),
+  }),
+  z.object({
+    action: z.literal("participant-activity"), profileId: objectId, before: objectId.optional(),
+    search: z.object({
+      query: z.string().max(512).optional(),
+      from: z.number().finite().optional(), until: z.number().finite().optional(),
+      confirmed: z.boolean().optional(), timedOnly: z.boolean().optional(),
+    }).optional(),
+  }),
+  z.object({ action: z.literal("discover-voices"), before: objectId.optional() }),
+  z.object({ action: z.literal("selection-quality"), originalId: objectId, ...range }),
+  z.object({ action: z.literal("turn-similarity"), segmentId: objectId, profileId: objectId }),
+  z.object({ action: z.literal("voice-quality"), target: z.enum(["sample", "segment"]), id: objectId }),
   z.object({
     action: z.literal("coverage"),
     ...range,
@@ -3117,7 +3149,9 @@ async function computeIdentityPreflight(
   }) as any[];
   const effectiveRange = { start: effectiveStart, end: effectiveEnd };
   let coverageRepair: any | null = null;
-  const indexedRunIds = new Set(rowsInScope.map((row) => String(row.runId)));
+  // An active generation can overlap the requested dates without any of its
+  // actual segments falling inside them. That is not an empty activation.
+  const indexedRunIds = new Set(sourceRows.map((row) => String(row.runId)));
   for (const activeRun of activeRuns) {
     if (!activeRun.range || !rangesOverlap(activeRun.range, effectiveRange)) {
       continue;
@@ -3404,6 +3438,95 @@ async function computeRunPurgePreview(
   });
 }
 
+async function resolveTurnIdentities(
+  mongo: any,
+  segments: any[],
+  input: { start: Date; end: Date; selectedProfileId?: string },
+) {
+  const activeModelSetSegments =
+    await hydrateActiveIdentityModelSetProjections(
+      mongo,
+      segments,
+      input.selectedProfileId,
+    );
+  await suppressStaleAutomaticIdentities(
+    mongo,
+    segments.filter((segment) =>
+      !activeModelSetSegments.has(String(segment._id))
+    ),
+  );
+  const originalIds = [
+    ...new Set(
+      segments.map((s) => String(s.original_id ?? s.original)).filter(
+        ObjectId.isValid,
+      ),
+    ),
+  ].map((id) => new ObjectId(id));
+  const annotations: any[] = [];
+  for (let skip = 0; originalIds.length > 0; skip += 1000) {
+    const batch = await mongo({
+      action: "find",
+      collection: "speaker_annotations",
+      query: {
+        originalId: { $in: originalIds },
+        start: { $lt: input.end },
+        end: { $gt: input.start },
+      },
+      options: { sort: { createdAt: 1, _id: 1 }, skip, limit: 1000 },
+    }) as any[];
+    annotations.push(...batch);
+    if (batch.length < 1000) break;
+  }
+  for (const segment of segments) {
+    const original = String(segment.original_id ?? segment.original);
+    const applicable = annotations.filter((a) =>
+      String(a.originalId) === original
+    );
+    for (const annotation of applicable) {
+      const excludedProfileIds = (annotation.excludedProfileIds ?? [])
+        .map(String);
+      // A negative manual label is evidence only against the profiles it
+      // names. In a selected-profile view it must not turn an unrelated
+      // profile into a global rejection.
+      if (
+        input.selectedProfileId && !annotation.profileId &&
+        !excludedProfileIds.includes(input.selectedProfileId)
+      ) continue;
+      const projected = projectAnnotationState({
+        segmentStart: new Date(segment.start),
+        segmentEnd: new Date(segment.end),
+        annotationStart: new Date(annotation.start),
+        annotationEnd: new Date(annotation.end),
+        profileId: annotation.profileId
+          ? String(annotation.profileId)
+          : undefined,
+        excludedProfileIds,
+      });
+      if (projected) {
+        segment.speakerIdentity = {
+          ...applyManualIdentityProjection(
+            segment.speakerIdentity,
+            projected,
+          ),
+          annotationId: annotation._id,
+          validity: "manual",
+          excludedProfileIds,
+          ...(input.selectedProfileId
+            ? {
+              evaluatedProfileId: input.selectedProfileId,
+              selectedProfileState: projected.state === "matched" &&
+                  String(projected.profileId) === input.selectedProfileId
+                ? "identified"
+                : "unknown",
+            }
+            : {}),
+        };
+      }
+    }
+  }
+  return annotations;
+}
+
 export class SpeakerSegmentsResource
   implements Resource<SpeakerSegmentsRequest, unknown> {
   code = "speaker-segments";
@@ -3420,6 +3543,55 @@ export class SpeakerSegmentsResource
     const mongo = await getMongoResource(auth);
 
     switch (input.action) {
+      case "archive-review":
+        return await archiveReview(mongo, (turns, range) =>
+          resolveTurnIdentities(mongo, turns, range));
+      case "skip-archive-clip":
+        return await skipArchiveClip(mongo, input);
+      case "turn-similarity":
+        return await previewTurnSimilarity(mongo, input);
+      case "selection-quality":
+        return await previewVoiceQuality(auth, mongo, { ...input, target: "selection" });
+      case "voice-quality":
+        return await previewVoiceQuality(auth, mongo, input);
+      case "resume-source-index": {
+        const state = await resumeBlockedSourceIndex(mongo, new Date(input.blockedAt));
+        return identitySourceIndexView(await ensureIdentitySourceIndexQueued(mongo, state));
+      }
+      case "link-person":
+        return input.personId
+          ? await withPersonLocks([input.personId], (check) => linkVoicePerson(mongo, input, check))
+          : await linkVoicePerson(mongo, input);
+      case "participant-activity":
+      case "discover-voices": {
+        const profileId = input.action === "participant-activity" ? input.profileId : undefined;
+        const { segments, next } = profileId
+          ? await participantTurns(mongo, profileId, input.before, input.action === "participant-activity" && input.search?.confirmed)
+          : await discoveryTurns(mongo, input.before);
+        if (segments.length) {
+          await resolveTurnIdentities(mongo, segments, {
+            start: new Date(Math.min(...segments.map(turn => +turn.start))),
+            end: new Date(Math.max(...segments.map(turn => +turn.end))),
+            selectedProfileId: profileId,
+          });
+        }
+        if (!profileId) {
+          const voices = await mongo({
+            action: "find",
+            collection: "speaker_profiles",
+            query: { lifecycleStatus: { $ne: "archived" }, archivedAt: null, enrollmentStatus: { $in: ["ready", "seeded_from_review"] } },
+            options: { projection: { embedding: 1, embeddingSpaceId: 1 } },
+          }) as any[];
+          return { groups: groupUnknownTurns(segments, voices), next };
+        }
+        const search = input.action === "participant-activity" ? input.search : undefined;
+        const turns = segments.filter(turn => participantId(turn) === profileId &&
+          (search?.from == null || +turn.start >= search.from) &&
+          (search?.until == null || +turn.start < search.until) &&
+          (!search?.confirmed || turn.speakerIdentity?.source === "manual_projection"));
+        const page = await participantActivity(mongo, turns);
+        return { ...(search ? searchVoicePage(page, search) : page), next };
+      }
       case "profile-archive-preview":
         return await redlock.using(
           ["mycelia:lock:speaker-profile-lifecycle"],
@@ -3747,82 +3919,7 @@ export class SpeakerSegmentsResource
               : {}),
           },
         }) as any[];
-        const activeModelSetSegments =
-          await hydrateActiveIdentityModelSetProjections(
-            mongo,
-            segments,
-            input.selectedProfileId,
-          );
-        await suppressStaleAutomaticIdentities(
-          mongo,
-          segments.filter((segment) =>
-            !activeModelSetSegments.has(String(segment._id))
-          ),
-        );
-        const originalIds = [
-          ...new Set(
-            segments.map((s) => String(s.original_id ?? s.original)).filter(
-              ObjectId.isValid,
-            ),
-          ),
-        ].map((id) => new ObjectId(id));
-        const annotations = originalIds.length === 0 ? [] : await mongo({
-          action: "find",
-          collection: "speaker_annotations",
-          query: {
-            originalId: { $in: originalIds },
-            start: { $lt: input.end },
-            end: { $gt: input.start },
-          },
-          options: { sort: { createdAt: 1 } },
-        }) as any[];
-        for (const segment of segments) {
-          const original = String(segment.original_id ?? segment.original);
-          const applicable = annotations.filter((a) =>
-            String(a.originalId) === original
-          );
-          for (const annotation of applicable) {
-            const excludedProfileIds = (annotation.excludedProfileIds ?? [])
-              .map(String);
-            // A negative manual label is evidence only against the profiles it
-            // names. In a selected-profile view it must not turn an unrelated
-            // profile into a global rejection.
-            if (
-              input.selectedProfileId && !annotation.profileId &&
-              !excludedProfileIds.includes(input.selectedProfileId)
-            ) continue;
-            const projected = projectAnnotationState({
-              segmentStart: new Date(segment.start),
-              segmentEnd: new Date(segment.end),
-              annotationStart: new Date(annotation.start),
-              annotationEnd: new Date(annotation.end),
-              profileId: annotation.profileId
-                ? String(annotation.profileId)
-                : undefined,
-              excludedProfileIds,
-            });
-            if (projected) {
-              segment.speakerIdentity = {
-                ...applyManualIdentityProjection(
-                  segment.speakerIdentity,
-                  projected,
-                ),
-                annotationId: annotation._id,
-                validity: "manual",
-                excludedProfileIds,
-                ...(input.selectedProfileId
-                  ? {
-                    evaluatedProfileId: input.selectedProfileId,
-                    selectedProfileState: projected.state === "matched" &&
-                        String(projected.profileId) === input.selectedProfileId
-                      ? "identified"
-                      : "unknown",
-                  }
-                  : {}),
-              };
-            }
-          }
-        }
+        const annotations = await resolveTurnIdentities(mongo, segments, input);
         const filtered = segments.filter((segment) =>
           (!input.state || segment.speakerIdentity?.state === input.state) &&
           (!input.profileId ||
@@ -7529,11 +7626,8 @@ export class SpeakerSegmentsResource
               );
             }
             const plan = buildEmptyActivationRepairPlan(preview);
-            const results: Array<
-              { key: string; matched: number; modified: number }
-            > = [];
-            let sourceMembershipMutated = false;
-            try {
+            return await withMongoUpdateTransaction(async () => {
+              const results: Array<{ key: string; matched: number; modified: number }> = [];
               for (const operation of plan.operations) {
                 assertActivationLock(signal, `repair step ${operation.key}`);
                 const result = await mongo({
@@ -7544,9 +7638,6 @@ export class SpeakerSegmentsResource
                 }) as any;
                 const matched = Number(result.matchedCount ?? 0);
                 const modified = Number(result.modifiedCount ?? 0);
-                if (operation.collection === "diarizations") {
-                  sourceMembershipMutated = true;
-                }
                 if (matched !== operation.expectedMatches) {
                   throw new Error(
                     `Repair stopped at ${operation.key}: expected ${operation.expectedMatches} records, matched ${matched}. Preview again before retrying.`,
@@ -7554,6 +7645,11 @@ export class SpeakerSegmentsResource
                 }
                 results.push({ key: operation.key, matched, modified });
               }
+              await markIdentitySourceIndexCounting(
+                mongo,
+                `diarization_activation_repair:${input.runId}`,
+                { membershipChanged: true },
+              );
               assertActivationLock(signal, "repair completion");
               return {
                 success: true,
@@ -7564,15 +7660,7 @@ export class SpeakerSegmentsResource
                 results,
                 deleted: 0,
               };
-            } finally {
-              if (sourceMembershipMutated) {
-                await markIdentitySourceIndexCounting(
-                  mongo,
-                  `diarization_activation_repair:${input.runId}`,
-                  { membershipChanged: true },
-                );
-              }
-            }
+            });
           },
         );
       }

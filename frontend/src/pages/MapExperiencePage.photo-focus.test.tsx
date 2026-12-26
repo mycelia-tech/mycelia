@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { BrowserRouter, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createJSONStorage } from "zustand/middleware";
 import {
@@ -187,6 +187,19 @@ describe("Map photo focus", () => {
     );
   });
 
+  it("queries the next clip window on SPA navigation while the map is mounted", async () => {
+    render(<BrowserRouter>
+      <Link to="/map?start=1770000000000&end=1770000600000&at=1770000300000">Next clip</Link>
+      <MapExperiencePage />
+    </BrowserRouter>);
+    mocks.setRange.mockClear();
+    mocks.useLocationSegments.mockClear();
+    fireEvent.click(screen.getByText("Next clip"));
+    const expected = [new Date(1770000000000), new Date(1770000600000)];
+    await waitFor(() => expect(mocks.setRange).toHaveBeenCalledWith(...expected));
+    expect(mocks.useLocationSegments.mock.calls[0].slice(0,2)).toEqual(expected);
+  });
+
   it("remembers edited gap limits for a new map and respects shared limits for the current view", async () => {
     const previous = useSettingsStore.getState().mapRouteDisplay;
     const previousStorage = useSettingsStore.persist.getOptions().storage;
@@ -251,7 +264,7 @@ describe("Map photo focus", () => {
     );
     expect(screen.getByTestId("projected-route-layer")).toBeTruthy();
     fireEvent.click(
-      screen.getByRole("button", { name: "Routes", exact: true }),
+      screen.getByRole("button", { name: "Routes" }),
     );
     expect(screen.queryByTestId("projected-route-layer")).toBeNull();
     expect(

@@ -10,6 +10,7 @@ import {
   Map as MapIcon,
   Palette,
   ScrollText,
+  Send,
   Server,
   Settings,
   Sparkles,
@@ -67,6 +68,12 @@ const serverSettings = [
     path: "/settings/workers",
     icon: Cog,
     description: "Configure background job workers",
+  },
+  {
+    name: "Telegram Archive",
+    path: "/settings/telegram-archive",
+    icon: Send,
+    description: "Sync history and manage AI access by chat",
   },
   {
     name: "Maps",

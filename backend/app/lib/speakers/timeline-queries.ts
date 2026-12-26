@@ -6,6 +6,7 @@ export const TIMELINE_SPEAKER_SEGMENT_PROJECTION = {
   original: 1,
   runId: 1,
   embeddingSpaceId: 1,
+  speaker: 1,
   speakerIdentity: 1,
   matched_speaker: 1,
 } as const;

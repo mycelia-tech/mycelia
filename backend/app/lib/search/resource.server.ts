@@ -263,7 +263,11 @@ Available actions:
         };
 
         if (input.platform) query.platform = input.platform;
-        if (input.chatId) query.chatId = new ObjectId(input.chatId);
+        if (input.chatId) {
+          query.chatId = /^tg-[a-f0-9]{24}$/.test(input.chatId)
+            ? input.chatId
+            : new ObjectId(input.chatId);
+        }
 
         const startDate = parseDate(input.startDate);
         const endDate = parseDate(input.endDate);
@@ -301,6 +305,9 @@ Available actions:
             platform: r.platform,
             chatId: r.chatId,
             role: r.raw?.role,
+            ...(r.platform === "telegram" && /^tg-[a-f0-9]{24}$/.test(String(r.chatId))
+              ? { uri: `/messaging/${r.chatId}?messageId=${r._id}` }
+              : {}),
             type: "message",
           })),
         };

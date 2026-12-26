@@ -13,6 +13,8 @@ import { apiFilesIdHandler } from "@/routes/api.files.$id.ts";
 import { apiFilesUploadHandler } from "@/routes/api.files.upload.ts";
 import { apiAudioStreamHandler } from "@/routes/api.audio.stream.ts";
 import { apiAudioUploadHandler } from "@/routes/api.audio.upload.ts";
+import { registerTelegram } from "@/routes/api.telegram.ts";
+import { registerTelegramWorker } from "@/routes/api.telegram.worker.ts";
 import { apiLocationUploadHandler } from "@/routes/api.location.upload.ts";
 import {
   apiLocationImportsAnalyzeHandler,
@@ -48,6 +50,8 @@ const uploadKeyGenerator = (req: any) =>
   `upload:${req.headers.authorization?.slice(-8) || "anon"}`;
 
 export function registerRoutes(app: Express): void {
+  registerTelegramWorker(app);
+  registerTelegram(app);
   app.get("/", rootHandler);
   app.get("/health", healthHandler);
   app.get("/readiness", readinessHandler);

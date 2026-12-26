@@ -87,10 +87,11 @@ repairs missed updates and deletes. If MongoDB reports lost change-stream histor
 the service exposes a degraded state, clears the unusable token, and schedules a
 reconcile instead of silently skipping data.
 
-The source Mongo deployment must be a replica set for change streams. Qdrant
-remains intact if MongoDB is temporarily unavailable, but `/v1/search` fails
-closed with `canonical_source_unavailable`: an unverified vector payload is not
-returned as canonical evidence.
+The source Mongo deployment must be a replica set for change streams. Both
+`/v1/search` and `/v1/chunks` re-read MongoDB before returning text and source
+metadata. They omit missing documents and outdated revisions, including Telegram
+messages removed from the AI projection while indexing is paused. If MongoDB
+cannot verify the candidates, the API returns `503 canonical_source_unavailable`.
 
 At startup, queued/running operations left by a stopped process are marked failed,
 non-active `building`/`catching_up` generations are marked error, and the Qdrant
@@ -213,11 +214,15 @@ canonical MongoDB re-read and fails closed if that verification is unavailable.
 | `GET` | `/ready` | active projection readiness |
 | `GET` | `/v1/status` | lifecycle, fingerprints, operation progress, source/checkpoint lag, Qdrant stats |
 | `POST` | `/v1/search` | hybrid, semantic, or lexical retrieval |
-| `GET` | `/v1/chunks` | inspect active projection payloads (limit 1–200, offset 0–10000) |
+| `GET` | `/v1/chunks` | inspect verified chunks in the active projection (limit 1–200, offset 0–10000) |
 | `POST` | `/v1/index/rebuild` | enqueue blue/green rebuild |
 | `POST` | `/v1/index/reconcile` | enqueue correctness comparison of active projection |
 | `POST` | `/v1/index/pause` | pause index mutations; search continues |
 | `POST` | `/v1/index/resume` | resume indexing |
+
+For `/v1/chunks`, `total` and `offset` refer to indexed points before verification.
+Pages can contain fewer than `limit` items, including zero. Advance by `limit`
+to inspect the next page.
 
 All `/v1/*` routes require `Authorization: Bearer <RAG_INTERNAL_TOKEN>` only when
 `RAG_AUTH_MODE=internal_token`. Probe routes are intentionally unauthenticated.

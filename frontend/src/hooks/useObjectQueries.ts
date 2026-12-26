@@ -211,6 +211,9 @@ export function useMergeObjects() {
       });
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["speaker-profiles"] });
+      queryClient.invalidateQueries({ queryKey: ["voice-person"] });
+      queryClient.invalidateQueries({ queryKey: ["voice-person-search"] });
       queryClient.invalidateQueries({ queryKey: objectKeys.all });
     },
   });

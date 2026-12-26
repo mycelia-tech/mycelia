@@ -40,6 +40,7 @@ export interface IdentitySourceIndexView {
   recoveryWaiting: boolean;
   lastProgressAt: Date | null;
   error: string | null;
+  blockedAt: Date | null;
 }
 
 export interface IdentitySourceReservationRecoveryPlan {
@@ -150,6 +151,9 @@ export function identitySourceIndexView(
         now.getTime() - lastProgressAt.getTime() > 90_000,
     ),
     lastProgressAt,
+    blockedAt: status === "blocked" && doc?.blockedAt
+      ? validDate(doc.blockedAt)
+      : null,
     error: typeof doc?.failureReason === "string" ? doc.failureReason : null,
   };
 }
@@ -419,5 +423,35 @@ export async function markIdentitySourceIndexCounting(
       },
     },
     options: { upsert: true },
+  });
+}
+
+// Resume only the failure the operator saw. Keep the saved cursor and epoch.
+// The worker checks membership before reusing any partial build.
+export async function resumeBlockedSourceIndex(
+  mongo: (request: any) => Promise<any>,
+  blockedAt: Date,
+) {
+  const result = await mongo({
+    action: "updateOne",
+    collection: SPEAKER_IDENTITY_SOURCE_INDEX,
+    query: {
+      _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
+      status: "blocked",
+      blockedAt,
+      currentJobId: { $exists: false },
+    },
+    update: {
+      $set: { status: "counting", updatedAt: new Date() },
+      $unset: { failureReason: "", blockedAt: "" },
+    },
+  });
+  if (result.matchedCount !== 1) {
+    throw new Error("Source index changed. Check again.");
+  }
+  return await mongo({
+    action: "findOne",
+    collection: SPEAKER_IDENTITY_SOURCE_INDEX,
+    query: { _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID },
   });
 }

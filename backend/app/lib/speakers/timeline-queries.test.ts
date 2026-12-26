@@ -291,6 +291,7 @@ Deno.test("Timeline speaker projection omits embeddings and keeps render fields"
     original: 1,
     runId: 1,
     embeddingSpaceId: 1,
+    speaker: 1,
     speakerIdentity: 1,
     matched_speaker: 1,
   });

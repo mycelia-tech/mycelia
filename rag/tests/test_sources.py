@@ -72,6 +72,16 @@ def test_external_message_link_targets_the_exact_raw_message() -> None:
     assert source.uri == f"/messaging/{chat_id}?messageId=message%2Fwith+spaces"
 
 
+def test_telegram_archive_projected_message_has_an_exact_link() -> None:
+    chat = "tg-" + "1" * 24
+    message = "tm-" + "a" * 24
+    source = adapt_message(
+        {"_id": message, "chatId": chat, "platform": "telegram", "text": "visible"}
+    )
+    assert source is not None
+    assert source.uri == f"/messaging/{chat}?messageId={message}"
+
+
 def test_legacy_non_object_id_chat_link_does_not_claim_exact_focus() -> None:
     source = adapt_message(
         {"_id": "m1", "text": "hello", "platform": "telegram", "chatId": "legacy-chat"}

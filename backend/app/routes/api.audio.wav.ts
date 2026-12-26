@@ -191,118 +191,11 @@ export async function apiAudioWavHandler(
       }
     }
 
-    const mongoResource = await getMongoResource(auth);
-
-    const queryStart = new Date(
-      startDate.getTime() - 2 * MAX_CHUNK_DURATION_MS,
-    );
-    const query: Record<string, any> = {
-      start: {
-        $gte: queryStart,
-        $lt: endDate,
-      },
-    };
-
-    if (originalId) {
-      query.original_id = originalId;
-    }
-
-    const chunks = await mongoResource({
-      action: "find",
-      collection: "audio_chunks",
-      query,
-      options: { sort: { start: 1 } },
-    }) as any[];
-
-    console.log(`got ${chunks.length} chunks`);
-
-    if (chunks.length === 0) {
+    const wavFile = await readIntervalWav(auth, startDate, endDate, originalId);
+    if (!wavFile) {
       res.status(404).json({ error: "No audio chunks found for the specified range" });
       return;
     }
-
-    const pcmChunks: Uint8Array[] = [];
-    let currentTime = startDate.getTime();
-
-    for (const chunk of chunks) {
-      const chunkStart = new Date(chunk.start).getTime();
-
-      let chunkData: Uint8Array;
-      if (chunk.data instanceof Uint8Array) {
-        chunkData = chunk.data;
-      } else if (chunk.data?.buffer) {
-        chunkData = new Uint8Array(chunk.data.buffer);
-      } else if (chunk.data instanceof ArrayBuffer) {
-        chunkData = new Uint8Array(chunk.data);
-      } else {
-        console.warn(`Unexpected data format for chunk ${chunk._id}`);
-        continue;
-      }
-
-      try {
-        const decodedWav = await decodeOpusToPcm(chunkData);
-        const pcmData = extractPcmFromWav(decodedWav);
-        const chunkDurationSeconds = pcmData.length / BYTES_PER_SECOND;
-        const actualChunkEnd = chunkStart + chunkDurationSeconds * 1000;
-
-        if (chunkStart > currentTime) {
-          const gapSeconds = (chunkStart - currentTime) / 1000;
-          const silence = createSilence(gapSeconds);
-          pcmChunks.push(silence);
-          currentTime = chunkStart;
-        }
-
-        let clipStart = 0;
-        let clipEnd = pcmData.length;
-
-        if (chunkStart < startDate.getTime()) {
-          const offsetSamples = Math.floor(
-            (startDate.getTime() - chunkStart) / 1000 * SAMPLE_RATE,
-          );
-          clipStart = offsetSamples * 2;
-        }
-
-        if (actualChunkEnd > endDate.getTime()) {
-          const offsetSamples = Math.floor(
-            (endDate.getTime() - chunkStart) / 1000 * SAMPLE_RATE,
-          );
-          clipEnd = offsetSamples * 2;
-        }
-
-        if (clipStart < clipEnd) {
-          const clippedPcm = pcmData.slice(clipStart, clipEnd);
-          pcmChunks.push(clippedPcm);
-          currentTime = chunkStart + (clipEnd / 2 / SAMPLE_RATE) * 1000;
-        }
-      } catch (error) {
-        console.warn(
-          `Failed to decode chunk ${chunk._id}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        continue;
-      }
-    }
-
-    if (currentTime < endDate.getTime()) {
-      const remainingSeconds = (endDate.getTime() - currentTime) / 1000;
-      const silence = createSilence(remainingSeconds);
-      pcmChunks.push(silence);
-    }
-
-    if (pcmChunks.length === 0) {
-      res.status(404).json({ error: "No valid audio data found for the specified range" });
-      return;
-    }
-
-    const totalPcm = new Uint8Array(
-      pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0),
-    );
-    let offset = 0;
-    for (const chunk of pcmChunks) {
-      totalPcm.set(chunk, offset);
-      offset += chunk.length;
-    }
-
-    const wavFile = createWavFile(totalPcm);
 
     res.setHeader("Content-Type", "audio/wav");
     res.setHeader("Content-Length", wavFile.length.toString());
@@ -322,3 +215,120 @@ export async function apiAudioWavHandler(
   }
 }
 
+export async function readIntervalWav(
+  auth: Awaited<ReturnType<typeof authenticateOr401>>,
+  startDate: Date,
+  endDate: Date,
+  originalId?: ObjectId,
+) {
+  const mongoResource = await getMongoResource(auth);
+
+  const queryStart = new Date(
+    startDate.getTime() - 2 * MAX_CHUNK_DURATION_MS,
+  );
+  const query: Record<string, any> = {
+    start: {
+      $gte: queryStart,
+      $lt: endDate,
+    },
+  };
+
+  if (originalId) {
+    query.original_id = originalId;
+  }
+
+  const chunks = await mongoResource({
+    action: "find",
+    collection: "audio_chunks",
+    query,
+    options: { sort: { start: 1 } },
+  }) as any[];
+
+  console.log(`got ${chunks.length} chunks`);
+
+  if (chunks.length === 0) {
+    return null;
+  }
+
+  const pcmChunks: Uint8Array[] = [];
+  let currentTime = startDate.getTime();
+
+  for (const chunk of chunks) {
+    const chunkStart = new Date(chunk.start).getTime();
+
+    let chunkData: Uint8Array;
+    if (chunk.data instanceof Uint8Array) {
+      chunkData = chunk.data;
+    } else if (chunk.data?.buffer) {
+      chunkData = new Uint8Array(chunk.data.buffer);
+    } else if (chunk.data instanceof ArrayBuffer) {
+      chunkData = new Uint8Array(chunk.data);
+    } else {
+      console.warn(`Unexpected data format for chunk ${chunk._id}`);
+      continue;
+    }
+
+    try {
+      const decodedWav = await decodeOpusToPcm(chunkData);
+      const pcmData = extractPcmFromWav(decodedWav);
+      const chunkDurationSeconds = pcmData.length / BYTES_PER_SECOND;
+      const actualChunkEnd = chunkStart + chunkDurationSeconds * 1000;
+
+      if (chunkStart > currentTime) {
+        const gapSeconds = (chunkStart - currentTime) / 1000;
+        const silence = createSilence(gapSeconds);
+        pcmChunks.push(silence);
+        currentTime = chunkStart;
+      }
+
+      let clipStart = 0;
+      let clipEnd = pcmData.length;
+
+      if (chunkStart < startDate.getTime()) {
+        const offsetSamples = Math.floor(
+          (startDate.getTime() - chunkStart) / 1000 * SAMPLE_RATE,
+        );
+        clipStart = offsetSamples * 2;
+      }
+
+      if (actualChunkEnd > endDate.getTime()) {
+        const offsetSamples = Math.floor(
+          (endDate.getTime() - chunkStart) / 1000 * SAMPLE_RATE,
+        );
+        clipEnd = offsetSamples * 2;
+      }
+
+      if (clipStart < clipEnd) {
+        const clippedPcm = pcmData.slice(clipStart, clipEnd);
+        pcmChunks.push(clippedPcm);
+        currentTime = chunkStart + (clipEnd / 2 / SAMPLE_RATE) * 1000;
+      }
+    } catch (error) {
+      console.warn(
+        `Failed to decode chunk ${chunk._id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      continue;
+    }
+  }
+
+  if (currentTime < endDate.getTime()) {
+    const remainingSeconds = (endDate.getTime() - currentTime) / 1000;
+    const silence = createSilence(remainingSeconds);
+    pcmChunks.push(silence);
+  }
+
+  if (pcmChunks.length === 0) {
+    return null;
+  }
+
+  const totalPcm = new Uint8Array(
+    pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0),
+  );
+  let offset = 0;
+  for (const chunk of pcmChunks) {
+    totalPcm.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  return createWavFile(totalPcm);
+}

@@ -107,9 +107,10 @@ def adapt_message(doc: dict[str, Any]) -> CanonicalSource | None:
     sender_id = _id(doc.get("senderId")) if doc.get("senderId") is not None else None
     route = "chat" if platform == "mycelia" else "messaging"
     route_path = f"/{route}/{chat_id}" if chat_id else f"/{route}"
+    archive_chat = platform == "telegram" and re.fullmatch(r"tg-[0-9a-f]{24}", chat_id or "")
     exact_message_query = (
         urlencode({"messageId": source_id})
-        if chat_id and OBJECT_ID_PATTERN.fullmatch(chat_id)
+        if chat_id and (OBJECT_ID_PATTERN.fullmatch(chat_id) or archive_chat)
         else None
     )
     return CanonicalSource(

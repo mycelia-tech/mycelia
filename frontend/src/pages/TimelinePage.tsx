@@ -1,3 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
+import { selectedTelegramArchive, useTelegramKey, useTelegramStatus } from "@/hooks/useTelegramArchive";
+import { telegram } from "@/lib/telegramArchive";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -30,6 +33,20 @@ import {
 const TimelinePage = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
+  const telegramLink = params.get("track") === "telegram";
+  const telegramVisible = useTrackVisibilityStore((s) => s.visibleTracks.includes("telegram"));
+  const archiveStatus = useTelegramStatus(false, telegramVisible || telegramLink);
+  const telegramSource = selectedTelegramArchive(archiveStatus.data?.sources, params.get("source"))?.source;
+  useEffect(() => {
+    if (telegramLink) useTrackVisibilityStore.getState().setTrackVisible("telegram", true);
+  }, [telegramLink, location.key]);
+  const archiveBounds = useQuery({
+    queryKey: [...useTelegramKey(), "bounds", telegramSource],
+    enabled: !!telegramSource && (telegramVisible || telegramLink),
+    queryFn: ({signal}) => telegram("bounds", {source: telegramSource}, signal),
+    retry: false,
+  });
   const objects = useObjectsStore((state) => state.objects);
   const { clearSelection: clearObjectSelection, selectedIds } =
     useObjectSelectionStore();
@@ -43,7 +60,12 @@ const TimelinePage = () => {
   );
 
   const [dataBounds, setDataBounds] = useState<{ start: Date; end: Date }>();
-  const timeline = useTimeline(dataBounds);
+  const bounds = useMemo(() => {
+    if (archiveStatus.isLoading || archiveBounds.isLoading) return undefined;
+    const history = telegramVisible && archiveBounds.data ? [archiveBounds.data] : [];
+    return combineTimelineDataRanges([...(dataBounds ? [dataBounds] : []), ...history]);
+  }, [dataBounds, telegramVisible, archiveStatus.isLoading, archiveBounds.data, archiveBounds.isLoading]);
+  const timeline = useTimeline(bounds);
   useEffect(() => {
     let cancelled = false;
     void Promise.allSettled([
@@ -207,8 +229,8 @@ const TimelinePage = () => {
   };
 
   const handleZoomToFit = useCallback(async () => {
-    if (dataBounds) {
-      zoomTo(dataBounds.start, dataBounds.end);
+    if (bounds) {
+      zoomTo(bounds.start, bounds.end);
       return;
     }
     try {
@@ -232,7 +254,7 @@ const TimelinePage = () => {
     } catch (err) {
       console.error("Failed to get time range:", err);
     }
-  }, [zoomTo, dataBounds]);
+  }, [zoomTo, bounds]);
 
   const handleFocusedPhotoDismiss = useCallback(() => {
     setFocusedPhoto(undefined);

@@ -10,6 +10,7 @@ import {
   Package,
   Search,
   Settings,
+  Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -18,6 +19,7 @@ const destinations = [
   { to: "/map", label: "Map", icon: Map },
   { to: "/chat", label: "Chat", icon: MessageSquare },
   { to: "/objects", label: "Objects", icon: Package },
+  { to: "/speakers", label: "Speakers", icon: Users },
   { to: "/search", label: "Search", icon: Search },
   { to: "/media", label: "Media", icon: Images },
   { to: "/jobs", label: "Jobs", icon: Activity },

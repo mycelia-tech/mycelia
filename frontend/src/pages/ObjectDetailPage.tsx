@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PersonVoices } from "@/modules/speakers/VoicePerson";
+import { PersonTelegram } from "@/components/PersonTelegram";
 import {
   Link,
   useNavigate,
@@ -823,6 +825,9 @@ const ObjectDetailPage = () => {
       <div className="text-sm">
         <TagChips object={object} />
       </div>
+
+      {object.isPerson && id && <PersonVoices personId={id} />}
+      {object.isPerson && id && <PersonTelegram key={id} personId={id} />}
 
       {/* Row 1: Summary (left) + Player/Transcript (right) - flexible height */}
       {hasTimeRanges && (
