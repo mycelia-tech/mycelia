@@ -29,6 +29,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.7.3'
+          enable-cache: ${{ matrix.group == 'python' || matrix.group == 'rag' || matrix.group == 'gpu' }}
           python-version: '3.12'
       - name: System dependencies
         if: matrix.group == 'backend' || matrix.group == 'python'

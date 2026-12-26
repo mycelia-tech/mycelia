@@ -193,7 +193,11 @@ export async function runSync(
           },
         ],
       });
-    return { success: true, processed, hasMore: backfill || !!delta };
+    const pendingAI = await chats.findOne({
+      source, ai: true, aiPending: true, revoked: { $ne: true },
+      providerDisabled: { $ne: true },
+    }, { projection: { _id: 1 } });
+    return { success: true, processed, hasMore: backfill || !!delta || !!pendingAI };
   } catch (err) {
     if (err instanceof Paused) return done;
     const disk = err instanceof Error &&

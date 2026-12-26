@@ -9,6 +9,10 @@
 - Find conversations by speaker, phrase and date. Timed words and surrounding transcript context are shown separately. Link a voice to an existing person and review coverage before activation.
 - Search stored text, transcripts, image descriptions and OCR locally without a query embedding. RAG rechecks source documents before returning search hits and chunks.
 
+- Protect manual Telegram links during person merges and deletion. Conflicting links require an explicit unlink. An owner can reconnect an author whose old person was deleted.
+- Score enrollment samples locally with the Python worker. The worker image now downloads and verifies the DNSMOS model at build time. Rebuild it before using quality previews.
+- Keep test imports separate from desktop ingestion. Restore frozen dependency installation and Linux compatibility for the verification jobs.
+
 ### Upgrade
 
 Back up MongoDB and keep the previous application revision before upgrading. Apply the included migrations through 0098. The optional Telegram reader requires separate private configuration. Review the [setup and index maintenance guide](https://github.com/mycelia-tech/mycelia/blob/v2026.12.26-rc.1/docs/MESSENGER_SYSTEM.md#telegram-archive) before enabling it. Existing history indexes stay in place until a verified maintenance window. There is no automatic history rewrite, speaker recalculation or activation.

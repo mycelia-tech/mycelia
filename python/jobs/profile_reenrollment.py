@@ -9,6 +9,7 @@ import numpy as np
 from bson import ObjectId
 from pydantic import BaseModel
 
+from lib.voice_sample_quality import measure_sample_quality
 from jobs.enrollment import _extract_embedding, _get_audio_from_gridfs
 from lib.diarization_runtime import extract_diarizator_runtime_provenance
 from lib.resources import call_resource
@@ -110,17 +111,21 @@ def process_profile_reenrollment_job(
 
     embeddings = []
     durations = []
+    sample_qualities = []
     spaces = set()
     runtimes: set[tuple[str, str, str]] = set()
     for index, sample in enumerate(samples):
+        audio_data = _get_audio_from_gridfs(str(sample["_id"]))
         result = _extract_embedding(
-            _get_audio_from_gridfs(str(sample["_id"])),
+            audio_data,
             server_url=data.diarizationServerUrl,
         )
         embedding = np.asarray(result["embedding"], dtype=np.float32)
         embedding_norm = float(np.linalg.norm(embedding))
         if embedding_norm == 0:
             raise ValueError(f"Sample {sample['_id']} produced a zero embedding")
+        saved_quality = (sample.get("metadata") or {}).get("voiceQuality")
+        sample_qualities.append(saved_quality or measure_sample_quality(audio_data))
         embeddings.append(embedding / embedding_norm)
         durations.append(float(result["duration"]))
         spaces.add(result.get("embeddingSpaceId", "legacy-unknown"))
@@ -149,13 +154,14 @@ def process_profile_reenrollment_job(
         raise ValueError("Re-enrollment produced a zero embedding")
     merged /= norm
     embedding_prototypes = []
-    for sample, embedding, duration in zip(samples, embeddings, durations):
+    for sample, embedding, duration, quality in zip(samples, embeddings, durations, sample_qualities):
         similarity = float(np.dot(merged, embedding))
         embedding_prototypes.append(
             {
                 "sampleId": sample["_id"],
                 "embedding": embedding.tolist(),
                 "duration": duration,
+                **({"voiceQuality": quality} if quality is not None else {}),
                 "similarityToCentroid": round(similarity, 6),
                 "isOutlier": similarity < 0.6,
                 "source": (sample.get("metadata") or {}).get("source"),

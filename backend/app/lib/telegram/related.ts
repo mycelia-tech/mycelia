@@ -1,3 +1,4 @@
+import { withPersonLocks } from "../objects/person-lock.ts";
 import { ObjectId } from "bson";
 import type { Db, Filter } from "mongodb";
 import type {
@@ -233,6 +234,14 @@ async function profile(
 }
 
 export async function related(root: Db, db: Db, a: any) {
+  if (a.action === "link") {
+    const id = new ObjectId(a.personId).toHexString();
+    return await withPersonLocks([id], (check) => readOrLink(root, db, a, check));
+  }
+  return await readOrLink(root, db, a);
+}
+
+async function readOrLink(root: Db, db: Db, a: any, check?: () => void) {
   const source: TelegramSource = a.source ?? "bastion";
   const { messages, links } = tables(db);
   if (a.action === "bounds") {
@@ -263,6 +272,7 @@ export async function related(root: Db, db: Db, a: any) {
   if (!person) throw new ArchiveError(404, "Person not found");
   if (a.action === "link") {
     if (a.authorId === null) {
+      check?.();
       await links.deleteOne({ personId });
     } else {
       if (!validUser(a.authorId)) {
@@ -271,6 +281,23 @@ export async function related(root: Db, db: Db, a: any) {
       try {
         // A profile may be linked before the first sync has created indexes.
         await links.createIndex({ personId: 1 }, { unique: true });
+        // Repair links left by older versions only if their person is gone.
+        // Compare the old target on write, so another relink always wins.
+        const existing = await links.findOne({ _id: a.authorId });
+        if (existing && existing.personId !== personId) {
+          const prior = await root.collection("objects").findOne({
+            _id: new ObjectId(existing.personId),
+          }, { projection: { _id: 1 } });
+          if (!prior) {
+            check?.();
+            const moved = await links.updateOne(
+              { _id: existing._id, personId: existing.personId },
+              { $set: { personId } },
+            );
+            if (moved.matchedCount) return { ok: true };
+          }
+        }
+        check?.();
         // Separate unique indexes on author and person prevent a concurrent
         // request from moving an existing link to another profile.
         await links.updateOne({ _id: a.authorId, personId }, {

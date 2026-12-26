@@ -29,9 +29,9 @@ class IngestionServerHealthTest(TestCase):
 
     def test_bridge_heartbeat_is_local_atomic_and_never_queries_mongo(self):
         with (
-            tempfile.TemporaryDirectory(dir="/private/tmp") as directory,
+            tempfile.TemporaryDirectory() as directory,
             patch("ingestion_server.get_apple_voicememos_mode", return_value="staged"),
-            patch.dict("os.environ", {"MYCELIA_APPLE_VOICEMEMOS_DB": f"{directory}/snapshot.db"}),
+            patch.dict("os.environ", {"MYCELIA_APPLE_VOICEMEMOS_DB": str(Path(directory).resolve() / "snapshot.db")}),
             patch("ingestion_server.call_resource") as resource,
         ):
             payload = {"checkedAt": "2026-09-14T16:00:00+00:00", "currentCycle": {"phase": "ingestion"}}

@@ -384,3 +384,28 @@ Deno.test("activity permission grants neither person edits nor index or archive 
     expect(result.status).toBe(403);
   }
 });
+
+Deno.test(
+  "manual Telegram links survive person merges and prevent accidental deletion",
+  withFixtures(["Admin", "Mongo"], async (auth: Auth) => {
+    const { archiveDB, tables } = await import("../telegram/db.ts");
+    const { links } = tables(await archiveDB());
+    const objects = getObjectsResource(auth);
+    const create = async (name: string) =>
+      String((await objects({ action: "create", object: { name, isPerson: true } })).insertedId);
+    const winnerId = await create("Taylor"), loser = await create("T.");
+    const merge = () => objects({ action: "merge", winnerId, loserIds: [loser] });
+    await links.insertMany([{ _id: "42", personId: loser }, { _id: "43", personId: winnerId }]);
+    try {
+      await expect(merge()).rejects.toThrow("conflicting Telegram");
+      await links.deleteOne({ _id: "43" });
+      await merge();
+      expect((await links.findOne({ _id: "42" }))?.personId).toBe(winnerId);
+      await expect(objects({ action: "delete", id: winnerId })).rejects.toThrow("Unlink the Telegram");
+      await links.deleteOne({ _id: "42" });
+      expect((await objects({ action: "delete", id: winnerId })).deletedCount).toBe(1);
+    } finally {
+      await links.deleteMany({ personId: { $in: [winnerId, loser] } });
+    }
+  }),
+);

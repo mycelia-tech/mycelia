@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from lib.diarization_runtime import extract_diarizator_runtime_provenance
 from lib.resources import call_resource
+from lib.voice_sample_quality import measure_sample_quality
 from speaker_identification.profiles import (
     add_sample_to_profile,
     create_or_update_profile,
@@ -258,11 +259,15 @@ def process_enrollment_job(
     # Link the sample to the profile if using a saved sample
     if data.sample_file_id and profile.get("_id"):
         from bson import ObjectId
+        fields = {"metadata.profile_id": str(profile["_id"])}
+        quality = measure_sample_quality(audio_data)
+        if quality is not None:
+            fields["metadata.voiceQuality"] = quality
         link_result = call_resource("mongo", {
             "action": "updateOne",
             "collection": "voice_samples.files",
             "query": {"_id": ObjectId(data.sample_file_id)},
-            "update": {"$set": {"metadata.profile_id": str(profile["_id"])}},
+            "update": {"$set": fields},
         })
         if (link_result or {}).get("matchedCount", 0) != 1:
             raise RuntimeError(

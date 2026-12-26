@@ -1,3 +1,4 @@
+import "@/tests/fixtures.server.ts";
 import { expect } from "@std/expect";
 import { MongoClient, ObjectId } from "mongodb";
 import { readTestSession } from "@/tests/test-session.ts";
@@ -143,6 +144,9 @@ Deno.test("Telegram profiles and timeline isolate archive sources, restrictions 
     await run("link", { personId: other, authorId: null });
     expect((await ids()).get("28")).toBe(other);
     expect(await people.countDocuments()).toBe(4);
+    await tables(db).links.insertOne({ _id: "28", personId: String(new ObjectId()) });
+    await run("link", { personId: other, authorId: "28" });
+    expect((await tables(db).links.findOne({ _id: "28" }))?.personId).toBe(other);
   } finally {
     await Promise.all([root.dropDatabase(), db.dropDatabase()]);
     await client.close();

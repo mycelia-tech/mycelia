@@ -1,3 +1,4 @@
+import { archiveDB, tables as telegramTables } from "../telegram/db.ts";
 import { withPersonLocks } from "./person-lock.ts";
 import { z } from "zod";
 import { ObjectId } from "bson";
@@ -1417,6 +1418,9 @@ export class ObjectsResource
           throw new Error("Object not found");
         }
 
+        if (current.isPerson && await telegramTables(await archiveDB()).links.findOne({
+          personId: objectId.toHexString(),
+        })) throw new Error("Unlink the Telegram author before deleting this person.");
         if (current.isPerson && await mongo({
           action: "findOne", collection: "speaker_profiles", query: { personId: objectId },
           options: { projection: { _id: 1 } },
@@ -1496,6 +1500,17 @@ export class ObjectsResource
 
         // No transactions available: steps are ordered so that a crash at any
         // point loses no data, and re-running the same merge completes it.
+
+        // Check conflicts before modifying any object. Links are one-to-one.
+        // The same person locks cover link/unlink requests until M6 completes.
+        const telegramLinks = losers.some((doc) => doc.isPerson)
+          ? telegramTables(await archiveDB()).links : null;
+        const authors = telegramLinks ? await telegramLinks.find({
+          personId: { $in: [winnerId, ...loserObjectIds].map((id) => id.toHexString()) },
+        }).limit(2).toArray() : [];
+        if (authors.length > 1 || (authors.length && !winner.isPerson)) {
+          throw new Error("Resolve conflicting Telegram links before merging people.");
+        }
 
         // M1: merge fields into the winner.
         const canonical = input.canonicalName ?? winner.name;
@@ -1704,6 +1719,15 @@ export class ObjectsResource
             query: { personId: { $in: loserObjectIds } },
             update: { $set: { personId: winnerId } },
           });
+        }
+
+        if (telegramLinks && authors.length && authors[0].personId !== winnerId.toHexString()) {
+          check?.();
+          const moved = await telegramLinks.updateOne(
+            { _id: authors[0]._id, personId: authors[0].personId },
+            { $set: { personId: winnerId.toHexString() } },
+          );
+          if (!moved.matchedCount) throw new Error("Telegram link changed. Retry the merge.");
         }
 
         // M5: history — full loser docs are preserved here before deletion.

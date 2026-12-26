@@ -26,7 +26,7 @@ class BridgeTest(TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.root = Path(self.stack.enter_context(TemporaryDirectory(dir="/private/tmp")))
+        self.root = Path(self.stack.enter_context(TemporaryDirectory())).resolve()
         self.mongo = MongoStub([])
         self.chunks = {}
         self.processing_paths = []

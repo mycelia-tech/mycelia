@@ -119,6 +119,26 @@ async def run_in_thread_with_context(
         raise
 
 
+quality_slot = asyncio.Semaphore(1)
+
+
+@app.post("/voice-quality")
+async def preview_voice_quality(request: Request):
+    """Measure one clip in memory without creating an enrollment job."""
+    from lib.voice_sample_quality import measure_sample_quality
+
+    async with quality_slot:
+        audio = bytearray()
+        async for chunk in request.stream():
+            if len(audio) + len(chunk) > 16_000_000:
+                raise HTTPException(status_code=413, detail="Sample too large")
+            audio.extend(chunk)
+        score = await asyncio.to_thread(measure_sample_quality, bytes(audio))
+        if score is None:
+            raise HTTPException(status_code=422, detail="Unable to score this clip")
+        return score
+
+
 @app.get("/health")
 async def health():
     return {"status": "healthy"}

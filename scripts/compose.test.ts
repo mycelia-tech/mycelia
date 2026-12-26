@@ -95,7 +95,16 @@ Deno.test("Compose isolates Mongo by project and host access requires a loopback
     );
     equal(source.source, join(directory, ".local/media-import"));
     equal(source.read_only, true);
-    equal(source.bind.create_host_path, true);
+    // Some Compose versions omit create_host_path when serializing true.
+    // Verify the declaration too, so removing the setting still fails.
+    const overlay = await Deno.readTextFile(join(directory, "docker-compose.media-uat.yml"));
+    equal(
+      /target: \/media-source\s+read_only: true\s+bind:\s+create_host_path: true\s/.test(overlay),
+      true,
+    );
+    if (source.bind?.create_host_path !== undefined) {
+      equal(source.bind.create_host_path, true);
+    }
     equal(mediaBackend.environment.MEDIA_SOURCE_DISKS_ROOT, "/media-disks");
     equal(
       mediaBackend.volumes.some((v: { target: string }) =>

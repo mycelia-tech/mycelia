@@ -1444,6 +1444,22 @@ See [the architecture guide](docs/SPEAKER_IDENTIFICATION.md) and
 [operator runbook](docs/VOICE_IDENTITY_RUNBOOK.md) for exact commands, UI
 workflow, safety gates, and troubleshooting.
 
+#### Optional voice review data
+
+A regular installation needs no review queue to search speaker clips. Candidate
+voices and My samples also support precomputed snapshots from an operator.
+This release does not generate snapshots. The reader uses the newest active
+version 1 document in `speaker_archive_reviews` with a string `profileId`,
+numeric `profileRevision`, an array of candidate arrays in `groups`, one array
+in `samples` and a list of skipped segment IDs in `skipped`. Each candidate
+needs the string `id` of an active diarization segment. Scores are optional.
+The server resolves current annotations when reading the snapshot.
+
+The Python worker image includes a checksum-verified DNSMOS P.835 model.
+Rebuild that image before using sample previews. A standalone worker can set
+`MYCELIA_DNSMOS_MODEL` to a local copy matching the digest in
+`python/lib/voice_sample_quality.py`. Scoring runs locally and is optional.
+
 ### Speaker directory and search
 
 After migrations `0096_voice_directory.ts` and `0097_flat_transcripts.ts`, **Speakers** searches the selected
