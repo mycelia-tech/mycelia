@@ -27,6 +27,7 @@ export type MeetingPreview = {
   gaps: MeetingRange[];
   conflict: boolean;
   transcript: string;
+  anonymousTranscript?: string;
   omitted: number;
   speakers?: { count: number; uncertain: number; unassigned: number };
   revision: string;

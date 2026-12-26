@@ -84,7 +84,7 @@ function splitCue(
 
 export function meetingText(
   docs: Transcript[],
-  ranges: MeetingRange[],
+  ranges: (MeetingRange & { source?: string; at?: number })[],
   turns: MeetingTurn[] = [],
   includeNames = false,
 ) {
@@ -92,10 +92,17 @@ export function meetingText(
   let offset = 0;
   let omitted = 0;
   for (const range of ranges) {
+    // Source coverage is already positioned on the joined audio clock.
+    // A hole in coverage keeps its duration but contributes no words.
+    offset = range.at ?? offset;
     const selected = turns.filter((t) =>
       t.start < range.end && t.end > range.start
     );
     for (const doc of docs) {
+      if (
+        range.source !== undefined &&
+        String(doc.original_id ?? doc.original ?? "") !== range.source
+      ) continue;
       const base = +doc.start;
       if (base >= range.end || +doc.end <= range.start) continue;
       const absolute = (seconds: number) => base + Math.round(seconds * 1000);
@@ -212,6 +219,7 @@ export type AudioPart = MeetingRange & { id: string; source: string };
 export function planAudio(parts: AudioPart[], ranges: MeetingRange[]) {
   const clips: { id: string; skip: number; at: number; length: number }[] = [];
   const gaps: MeetingRange[] = [];
+  const coverage: (MeetingRange & { source: string; at: number })[] = [];
   let conflict = false;
   let offset = 0;
   for (const range of ranges) {
@@ -228,6 +236,17 @@ export function planAudio(parts: AudioPart[], ranges: MeetingRange[]) {
       if (from > cursor) gaps.push({ start: cursor, end: from });
       const start = Math.max(from, cursor);
       if (start >= end) continue;
+      const last = coverage.at(-1);
+      if (last?.source === part.source && last.end === start) {
+        last.end = end;
+      } else {
+        coverage.push({
+          start,
+          end,
+          source: part.source,
+          at: offset + start - range.start,
+        });
+      }
       clips.push({
         id: part.id,
         skip: start - part.start,
@@ -240,5 +259,5 @@ export function planAudio(parts: AudioPart[], ranges: MeetingRange[]) {
     if (cursor < range.end) gaps.push({ start: cursor, end: range.end });
     offset += range.end - range.start;
   }
-  return { clips, gaps, conflict, duration: offset };
+  return { clips, coverage, gaps, conflict, duration: offset };
 }

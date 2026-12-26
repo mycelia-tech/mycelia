@@ -432,3 +432,21 @@ final class BridgeClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
 func recordingJSON(_ recording: BridgeRecording) throws -> [String: Any] {
   try JSONSerialization.jsonObject(with: JSONEncoder().encode(recording)) as! [String: Any]
 }
+
+// Successful and failed runs share a schedule. Only explicit user actions
+// change the opt-in. Quitting stops this process without changing the next one.
+struct ImportAutomation {
+  let preferences: UserDefaults
+  var enabled: Bool {
+    get { preferences.bool(forKey: "directAutomaticImport") }
+    nonmutating set { preferences.set(newValue, forKey: "directAutomaticImport") }
+  }
+
+  func nextCheck(after delay: TimeInterval, quitting: Bool, now: Date = Date()) -> Date? {
+    enabled && !quitting ? now.addingTimeInterval(delay) : nil
+  }
+
+  static func background(_ arguments: [String]) -> Bool {
+    arguments.contains("--background")
+  }
+}

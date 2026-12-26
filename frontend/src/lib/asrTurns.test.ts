@@ -108,3 +108,10 @@ it("does not invent duration or extend from another sentence or a fallback segme
       .turn,
   ).toBeUndefined();
 });
+it("does not recover a sliver as a confident or inferred speaker", () => {
+  const partial = [voice("a", "x", 999, 2000)];
+  const words = assignWords("x", 0, [segment], partial);
+  expect(words[0].turn).toBeUndefined();
+  expect(words[0].inferred).toBe(false);
+  expect(speakerLines("x", 0, segment, partial).map(line => line.turnId)).toEqual([null, "a"]);
+});

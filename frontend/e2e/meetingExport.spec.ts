@@ -17,6 +17,7 @@ test("join only selected conversations, review, save, and export from a phone", 
     end: start + 150000,
   }];
   let saved = false;
+  let revision = "original";
   await page.route(BASE_URL + "/api/resource/mongo", async (route) => {
     const body = route.request().postDataJSON();
     if (body.collection !== "objects") return route.fallback();
@@ -45,7 +46,7 @@ test("join only selected conversations, review, save, and export from a phone", 
           omitted: 0,
           speakers: { count: 2, uncertain: 0, unassigned: 0 },
           transcript: `[00:00:00] Speaker 1${body.includeConfirmedNames ? " · Alice" : ""} — Hello\n[00:00:30] Speaker 2 — Goodbye\n`,
-          revision: "test",
+          revision,
         },
       });
     } else {
@@ -83,6 +84,11 @@ test("join only selected conversations, review, save, and export from a phone", 
     ),
   ).toBe(true);
   await recap.fill("Shared recap");
+  revision = "test";
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText(/The preview changed/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Download ZIP"})).toBeDisabled();
+  await page.getByRole("button", {name:"Keep reviewed recap"}).click();
   await page.getByText("Save as one conversation").click();
   await page.getByLabel("Conversation title").fill("Combined meeting");
   await page.getByRole("button", { name: "Save conversation" }).click();
@@ -92,4 +98,22 @@ test("join only selected conversations, review, save, and export from a phone", 
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download ZIP" }).click();
   expect((await download).suggestedFilename()).toMatch(/^meeting_.*\.zip$/);
+});
+
+test("direct WAV remains available when meeting preview is unavailable", async ({ page }) => {
+  await page.route(BASE_URL + "/api/resource/mongo", (route) =>
+    route.request().postDataJSON().collection === "objects" ? route.fulfill({json: []}) : route.fallback());
+  const start = Date.parse("2026-01-05T10:00:00Z");
+  await page.route(BASE_URL + "/api/audio/meeting", (route) =>
+    route.fulfill({status: 503, json: {error: "Unavailable"}}));
+  await page.route(BASE_URL + "/api/audio/wav?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(Date.parse(query.get("start")!)).toBe(start);
+    expect(Date.parse(query.get("end")!)).toBe(start + 60000);
+    return route.fulfill({contentType: "audio/wav", body: "test"});
+  });
+  await page.goto(`/audio/export?start=${start}&end=${start + 60000}`);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", {name:"Download WAV"}).click();
+  expect((await download).suggestedFilename()).toMatch(/\.wav$/);
 });

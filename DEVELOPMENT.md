@@ -307,12 +307,15 @@ records identify the module and elapsed time. A failed, invalid or duplicate
 manifest aborts discovery before any workers are registered: startup must not
 reach `[READY]` with a partial registry. Failure logs identify the module and
 reason without copying arbitrary module output that could contain credentials.
+
 **Meeting exports.** The authenticated `POST /api/audio/meeting` endpoint takes
 half-open epoch-millisecond ranges. Request `preview` first and send its
 `revision` with `audio` or `zip` to detect changes since review. Mongo reads
 use the caller's permissions. The server decodes 10-second Opus chunks in
 batches, writes a temporary 16 kHz mono track under `/tmp` and encodes AAC.
-Subtitles use offsets in the assembled track. A cut through a segment keeps
+Subtitles use offsets in the assembled track. Source-specific coverage
+excludes unrelated speech and gaps. The direct WAV handler rejects overlong
+or truncated reads before decoding. A cut through a segment keeps
 only fully contained timed words. Untimed crossing sentences are skipped and
 counted. Active turns are aligned to words from the same recording using
 `myceliasdk/word-alignment.ts`. The anonymous preview reads timing, source,
@@ -320,8 +323,10 @@ run and cluster fields only. Set `includeConfirmedNames` consistently across
 preview and download to opt in to manual matches from `speaker-segments`.
 Uncertain assignments remain anonymous. The revision covers the selected
 mode and exported labels. Test with `cd backend && deno test -A app/lib/audio/meeting.test.ts`
-(requires FFmpeg with Opus and AAC support). The browser selection and download
-test is `frontend/e2e/meetingExport.spec.ts` and uses fictional data.
+(requires FFmpeg with Opus and AAC support). Browser selection and download
+tests in `frontend/e2e/meetingExport.spec.ts` use fictional data. The backend
+integration test `app/tests/api.audio.meeting.test.ts` exercises the HTTP handler
+with isolated databases, generated Opus, ZIP extraction and stale revision checks.
 
 An ordinary frontend `src/` edit uses HMR without a full restart. Editing
 `vite.config.ts` restarts Vite and can briefly return `502` until the next

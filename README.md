@@ -56,19 +56,24 @@ verified operation; see [access-log recovery](DEVELOPMENT.md#access-log-memory-a
    everything between the endpoints. **Selected only** trims checked clips to
    those endpoints, joins them in chronological order and skips the time between
    them. Overlapping intervals play once. Each ZIP supports up to 200 clips
-   and six hours. Choose a recording if two sources overlap.
+   and six hours. Choose a recording if two sources overlap. Direct WAV is
+   available separately for one interval (at most 1,000 chunks including
+   pre-roll and 10,000 seconds). It can include overlapping sources.
 3. Use **Preview start** and **Preview end** to check the first and last 15
    seconds. Check the duration, gaps and transcript. Missing audio inside a clip becomes
-   silence. Transcription runs in **Pipeline**. Use **Refresh** after processing.
+   silence. Text without matching source audio is omitted. Saved summaries
+   are not prefilled when audio is missing. Transcription runs in **Pipeline**. Use **Refresh** after processing.
    Speaker numbers appear once diarization has processed the recording. Each
-   recording and diarization run has its own voices. A question mark flags
+   recording and diarization run has its own voices. Numbers can change when
+   the displayed range changes. A question mark flags
    uncertain attribution. **Include manually confirmed names** adds only
    reviewed names on clearly aligned lines. It starts off for each selection.
    Check the spoken words, transcript and recap for personal details.
    Review the included summaries, write your own recap or click **Generate**
    to send the selected text to a configured AI provider. To keep generation on
    a specific server, pick a model under that provider's name. Automatic routing
-   can include cloud providers. Usage may be billed.
+   can include cloud providers. Usage may be billed. If the preview changes,
+   review or discard an existing draft before sharing.
 4. Select **Smaller M4A for sharing** for 24 kbps audio instead of 48 kbps.
    **Download ZIP** includes M4A audio and, when available, a timed TXT transcript,
    SRT subtitles, an offline reader and the non-empty recap. Extract the ZIP

@@ -149,10 +149,10 @@ export async function meetingHandler(req: Request, res: Response) {
   }
   const selected = docs.filter((d) => {
     const id = d.original_id ?? d.original;
-    return id
-      ? sources.some((s) => s.id === String(id)) &&
-        (!originalId || String(id) === originalId)
-      : !originalId;
+    return id != null &&
+      plan.coverage.some((part) =>
+        part.source === String(id) && part.start < +d.end && part.end > +d.start
+      );
   });
   const sourceIds = new Set(
     selected.map((d) => String(d.original_id ?? d.original)).filter(
@@ -178,27 +178,34 @@ export async function meetingHandler(req: Request, res: Response) {
       };
     };
     const rows = new Map<string, Row>();
-    const list = defaultResourceManager.getResource<
-      unknown,
-      { segments: Row[] }
-    >("speaker-segments", auth);
+    const list = includeNames
+      ? defaultResourceManager.getResource<
+        unknown,
+        { segments: Row[] }
+      >("speaker-segments", auth)
+      : undefined;
+    const ids = [...sourceIds].map((id) => new ObjectId(id));
     for (const range of ranges) {
       const batch = await listSpeakerTurns<Row>(
         range.start,
         range.end,
         async (start, end, limit) => {
-          if (!includeNames) {
+          if (!list) {
             return await mongo({
               action: "find",
               collection: "diarizations",
               query: {
                 lifecycleStatus: "active",
+                $or: [{ original_id: { $in: ids } }, {
+                  original: { $in: ids },
+                }],
                 start: { $lt: end },
                 end: { $gt: start },
               },
               options: {
                 sort: { start: 1 },
                 limit,
+                maxTimeMS: 8000,
                 projection: {
                   original_id: 1,
                   original: 1,
@@ -224,7 +231,12 @@ export async function meetingHandler(req: Request, res: Response) {
         },
       );
       for (const row of batch) {
-        if (sourceIds.has(String(row.original_id ?? row.original))) {
+        if (
+          plan.coverage.some((part) =>
+            part.source === String(row.original_id ?? row.original) &&
+            part.start < +row.end && part.end > +row.start
+          )
+        ) {
           rows.set(String(row._id), row);
         }
       }
@@ -265,16 +277,23 @@ export async function meetingHandler(req: Request, res: Response) {
       });
     }
   }
-  const text = meetingText(selected, ranges, turns, includeNames);
+  const text = meetingText(selected, plan.coverage, turns, includeNames);
   const preview: MeetingPreview = {
     sources,
     gaps: plan.gaps,
     conflict: plan.conflict,
     transcript: text.transcript,
+    // Never do a second database read between review and generation.
+    ...(includeNames && action === "preview"
+      ? {
+        anonymousTranscript:
+          meetingText(selected, plan.coverage, turns, false).transcript,
+      }
+      : {}),
     omitted: text.omitted,
     speakers: text.speakers,
     revision: createHash("sha256").update(
-      JSON.stringify([ranges, plan.clips, includeNames, text]),
+      JSON.stringify([ranges, plan.clips, plan.coverage, includeNames, text]),
     ).digest("hex"),
   };
   if (action === "preview") return res.json(preview);

@@ -4,6 +4,24 @@ import SQLite3
 
 enum DirectImportTests {
   static func run() throws {
+    let suite = "mycelia.automation.test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let automation = ImportAutomation(preferences: defaults)
+    let now = Date()
+    guard !automation.enabled, automation.nextCheck(after: 10, quitting: false) == nil,
+      !ImportAutomation.background(["Bridge"]), ImportAutomation.background(["Bridge", "--background"])
+    else { throw ProbeError.failed("Background mode must not enable automatic imports") }
+    automation.enabled = true
+    let restarted = ImportAutomation(preferences: UserDefaults(suiteName: suite)!)
+    guard automation.nextCheck(after: 300, quitting: true) == nil, restarted.enabled,
+      restarted.nextCheck(after: 10, quitting: false, now: now) == now.addingTimeInterval(10),
+      restarted.nextCheck(after: 300, quitting: false, now: now) == now.addingTimeInterval(300)
+    else { throw ProbeError.failed("Quit must retain opt-in and allow the next scheduled check") }
+    restarted.enabled = false
+    guard !automation.enabled, restarted.nextCheck(after: 0, quitting: false) == nil
+    else { throw ProbeError.failed("Pause must persist and cancel future checks") }
+    print("PASS: isolated automatic import opt-in, quit, restart, next check, pause, background flag")
     let presentation = EncodingPresentation(
       state: [
         "encoded_seconds": 30.0, "encoding_elapsed_seconds": 5.0,

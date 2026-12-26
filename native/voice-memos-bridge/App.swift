@@ -56,6 +56,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var completeScan = false
   private var checkedRange = ""
   private let preferences = UserDefaults.standard
+  private let automation = ImportAutomation(preferences: .standard)
   private let bookmarkKey = "voiceMemosReadOnlyBookmark"
   private let accountHome = URL(
     fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
@@ -78,10 +79,10 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.tick() }
     }
-    if automatic.state == .on { nextCheck = Date().addingTimeInterval(10) }
+    nextCheck = automation.nextCheck(after: 10, quitting: pendingQuit)
     updateActivity()
     tick()
-    if CommandLine.arguments.contains("--background") {
+    if ImportAutomation.background(CommandLine.arguments) {
       hideWindow()
     } else {
       showWindow()
@@ -175,7 +176,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     automatic = NSButton(
       checkboxWithTitle: "Automatic import", target: self, action: #selector(changeAutomatic))
     // Never inherit the old copier's automaticSync preference.
-    automatic.state = preferences.bool(forKey: "directAutomaticImport") ? .on : .off
+    automatic.state = automation.enabled ? .on : .off
     frequency = NSPopUpButton()
     frequency.addItems(withTitles: ["Every minute", "Every 5 minutes", "Every 15 minutes"])
     frequency.selectItem(at: min(2, max(0, preferences.integer(forKey: "directFrequency"))))
@@ -424,7 +425,7 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         activeJob = nil
         progress.stopAnimation(nil)
         progress.isIndeterminate = false
-        nextCheck = automatic.state == .on && !pendingQuit ? Date().addingTimeInterval(interval) : nil
+        nextCheck = automation.nextCheck(after: interval, quitting: pendingQuit)
         updateSummary()
         updateActivity()
         if pendingQuit { NSApp.reply(toApplicationShouldTerminate: true) }
@@ -649,14 +650,14 @@ final class BridgeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     updateSummary()
   }
   @objc private func changeAutomatic() {
-    preferences.set(automatic.state == .on, forKey: "directAutomaticImport")
-    nextCheck = automatic.state == .on ? Date() : nil
+    automation.enabled = automatic.state == .on
+    nextCheck = automation.nextCheck(after: 0, quitting: pendingQuit)
     updateButtons()
     updateActivity()
   }
   @objc private func changeFrequency() {
     preferences.set(frequency.indexOfSelectedItem, forKey: "directFrequency")
-    if automatic.state == .on { nextCheck = Date().addingTimeInterval(interval) }
+    nextCheck = automation.nextCheck(after: interval, quitting: pendingQuit)
   }
   private func shortDate(_ date: Date) -> String {
     let formatter = DateFormatter()

@@ -12,7 +12,10 @@ export function alignWords<T extends Interval>(
       const ms = Math.min(turn.end, end) - Math.max(turn.start, start);
       return ms > 0 ? [{ turn, ms }] : [];
     }).sort((a, b) => b.ms - a.ms);
-    const ambiguous = hits.length > 1 && hits[0].ms === hits[1].ms;
+    // A sliver of coverage is not an identity match. Do not reuse it
+    // as an anchor or recover it through the neighbour estimate below.
+    const ambiguous = (hits.length > 1 && hits[0].ms === hits[1].ms) ||
+      (hits.length > 0 && hits[0].ms * 2 < end - start);
     return {
       turn: ambiguous ? undefined : hits[0]?.turn,
       overlap: hits.length > 1,
@@ -25,7 +28,7 @@ export function alignWords<T extends Interval>(
   // Extend only from a directly covered adjacent word. Never chain estimates
   // across silence, a competing voice, or the boundary of an ASR segment.
   return direct.map((match, i) => {
-    if (match.turn || match.overlap) return match;
+    if (match.turn || match.overlap || match.ambiguous) return match;
     const { start, end } = words[i];
     if (!(end > start && end - start <= 350)) return match;
     const nearby = turns.filter((t) =>

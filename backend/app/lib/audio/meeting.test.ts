@@ -248,3 +248,58 @@ Deno.test("A turn without words keeps its number across the player and export", 
   expect(result.rows[0].label).toBe("Speaker 2");
   expect(result.speakers.count).toBe(1);
 });
+
+Deno.test("Coverage follows B, silence, A, then B, preserving the selected clock", () => {
+  const ranges = [{ start: 0, end: 5000 }, { start: 8000, end: 9000 }];
+  const plan = planAudio([
+    { id: "1", source: "B", start: 0, end: 1000 },
+    { id: "2", source: "A", start: 3000, end: 4000 },
+    { id: "3", source: "A", start: 4000, end: 5000 },
+    { id: "4", source: "B", start: 8000, end: 9000 },
+  ], ranges);
+  const doc = (original: string, start: number, end: number, text: string) => ({
+    original,
+    start: new Date(start),
+    end: new Date(end),
+    text,
+  });
+  const result = meetingText([
+    doc("B", 0, 1000, "one"),
+    doc("B", 1500, 2000, "hole"),
+    doc("B", 3200, 4200, "wrong"),
+    doc("A", 3000, 5000, "two"),
+    doc("B", 8000, 9000, "three"),
+    doc("A", 2000, 3100, "cut"),
+  ], plan.coverage);
+  expect(result.transcript).toBe(
+    "[00:00:00] one\n[00:00:03] two\n[00:00:05] three\n",
+  );
+  expect(result.omitted).toBe(1);
+});
+
+Deno.test("A one-millisecond overlap cannot export a confirmed name", () => {
+  const result = meetingText(
+    [{
+      original: "A",
+      start: new Date(0),
+      end: new Date(1000),
+      segments: [{
+        start: 0,
+        end: 1,
+        text: "Hello",
+        words: [{ start: 0, end: 1, word: "Hello" }],
+      }],
+    }],
+    [{ start: 0, end: 1000 }],
+    [{
+      source: "A",
+      speaker: "S",
+      start: 999,
+      end: 1500,
+      confirmedName: "Private",
+    }],
+    true,
+  );
+  expect(result.transcript).toBe("[00:00:00] Speaker ? — Hello\n");
+  expect(result.srt).not.toContain("Private");
+});

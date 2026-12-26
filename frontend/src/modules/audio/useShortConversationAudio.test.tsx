@@ -44,5 +44,20 @@ describe("short conversation playback", () => {
     fireEvent.canPlay(audio);
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     expect(play).toHaveBeenCalledTimes(1);
+    const globalPlay = vi.fn();
+    const previousStream = (e: KeyboardEvent) => { if (!e.defaultPrevented) globalPlay(); };
+    globalThis.addEventListener("keydown",previousStream);
+    try {
+      const paused = vi.spyOn(HTMLMediaElement.prototype, "paused", "get");
+      paused.mockReturnValue(false);
+      fireEvent.keyDown(document.body, {code:"Space"});
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1);
+      paused.mockReturnValue(true);
+      fireEvent.keyDown(document.body, {code:"Space"});
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(globalPlay).not.toHaveBeenCalled();
+    } finally {
+      globalThis.removeEventListener("keydown",previousStream);
+    }
   });
 });

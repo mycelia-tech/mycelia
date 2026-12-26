@@ -49,6 +49,38 @@ function download(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+// Keep the standalone WAV route available even when transcript preview fails.
+function WavDownload({range, source, busy, setBusy}: {
+  range: MeetingRange; source: string; busy: string; setBusy: (value:string) => void;
+}) {
+  const [error,setError] = useState("");
+  async function request() {
+    setError("");
+    setBusy("wav");
+    try {
+      const query = new URLSearchParams({
+        start: new Date(range.start).toISOString(),
+        end: new Date(range.end).toISOString(),
+      });
+      if (source) query.set("original_id", source);
+      download(await api.getBlob(`/api/audio/wav?${query}`), `audio_${range.start}_${range.end}.wav`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "WAV export failed");
+    } finally {
+      setBusy("");
+    }
+  }
+  return <div className="space-y-1 border-t pt-3">
+    <Button variant="outline" size="sm" disabled={!!busy || range.end <= range.start}
+      onClick={() => void request()}>{busy === "wav" ? "Preparing…" : "Download WAV"}</Button>
+    <p className="text-xs text-muted-foreground">
+      Direct audio only · up to 1,000 chunks including pre-roll (10,000 seconds maximum).
+      {source ? " Filtered to the chosen recording." : " Includes all overlapping recordings."}
+    </p>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </div>;
+}
+
 function Preview(
   { ranges, items, zone, source, setSource, busy, setBusy, refresh }: {
     ranges: MeetingRange[];
@@ -77,7 +109,7 @@ function Preview(
   });
   const data = preview.data;
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<string>();
+  const [draft, setDraft] = useState<{ text: string; revision: string }>();
   const [model, setModel] = useState("medium");
   const [provider, setProvider] = useState<string>();
   const [title, setTitle] = useState("");
@@ -86,26 +118,23 @@ function Preview(
   const start = new Date(ranges[0].start);
   const stamp = zonedDateKey(start, zone) + "_" +
     zonedTimeInputValue(start, zone, "second").replaceAll(":", "-");
-  const recap = draft ?? (source ? "" : savedRecaps(items, ranges));
+  const outdated = !!draft?.text && draft.revision !== data?.revision;
+  const recap = draft?.text ?? (source || data?.gaps.length ? "" : savedRecaps(items, ranges));
   const missing = durationMs(data?.gaps ?? []);
   const available = durationMs(ranges) - missing;
   async function perform(
-    action: "audio" | "zip" | "generate" | "save" | "wav",
+    action: "audio" | "zip" | "generate" | "save",
   ) {
-    if (!data || busy) return;
+    if (!data || busy || (outdated && (action === "zip" || action === "save"))) return;
     setBusy(action);
     setError("");
     try {
       if (action === "generate") {
         // Adding names to a local download should not send profile names
         // to the recap provider or leave them in a later anonymous draft.
-        const input = includeConfirmedNames
-          ? await (await api.fetch(endpoint, {
-            method: "POST",
-            body: JSON.stringify({ ...body, action: "preview", includeConfirmedNames: false }),
-          })).json() as MeetingPreview
-          : data;
-        setDraft(await generateRecap(input.transcript, model, provider));
+        const input = includeConfirmedNames ? data.anonymousTranscript : data.transcript;
+        if (!input) throw new Error("Refresh to review the anonymous transcript first.");
+        setDraft({ text: await generateRecap(input, model, provider), revision: data.revision });
       } else if (action === "save") {
         const result = await api.callResource("objects", {
           action: "create",
@@ -130,14 +159,7 @@ function Preview(
         }
         setSaved(String(result.insertedId));
       } else {
-        const wav =
-          `/api/audio/wav?start=${ranges[0].start / 1000}&end=${
-            ranges[0].end / 1000
-          }` +
-          (source ? `&original_id=${source}` : "");
-        const blob = action === "wav"
-          ? await api.getBlob(wav)
-          : await (await api.fetch(endpoint, {
+        const blob = await (await api.fetch(endpoint, {
             method: "POST",
             body: JSON.stringify({
               ...body,
@@ -260,7 +282,7 @@ function Preview(
                           Include manually confirmed names
                         </label>
                         <p className="text-xs text-muted-foreground">
-                          Numbers are separate for each recording and run. Check the text and recap for personal details before sharing.
+                          Numbers depend on the selected range, recording and run. Check the text and recap for personal details before sharing.
                         </p>
                       </>
                     ) : (
@@ -318,8 +340,17 @@ function Preview(
                     placeholder="Add a recap or generate one from the selected transcript."
                     value={recap}
                     disabled={!!busy}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => setDraft({text:e.target.value, revision: outdated ? draft!.revision : data.revision})}
                   />
+                  {outdated && (
+                    <div role="alert" className="space-y-2 text-sm">
+                      <p>The preview changed. Review your recap before sharing it.</p>
+                      <Button variant="outline" size="sm" disabled={!!busy || preview.isFetching}
+                        onClick={() => setDraft({text: recap, revision: data.revision})}>Keep reviewed recap</Button>
+                      <Button variant="ghost" size="sm" disabled={!!busy}
+                        onClick={() => setDraft({text:"",revision:data.revision})}>Discard recap</Button>
+                    </div>
+                  )}
                   {draft === undefined && recap && (
                     <p className="text-xs text-muted-foreground">
                       From saved summaries of complete conversations.
@@ -362,7 +393,7 @@ function Preview(
                   </label>
                   <Button
                     className="w-full"
-                    disabled={!!busy || preview.isFetching}
+                    disabled={!!busy || preview.isFetching || outdated}
                     onClick={() => void perform("zip")}
                   >
                     {busy === "zip"
@@ -403,16 +434,6 @@ function Preview(
                         Transcript only
                       </Button>
                     )}
-                    {ranges.length === 1 && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={!!busy}
-                        onClick={() => void perform("wav")}
-                      >
-                        {busy === "wav" ? "Preparing…" : "Download WAV"}
-                      </Button>
-                    )}
                   </div>
                 </div>
                 {!source && (
@@ -444,7 +465,7 @@ function Preview(
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={!title.trim() || !recap.trim() || !!busy}
+                            disabled={!title.trim() || !recap.trim() || !!busy || outdated || preview.isFetching}
                             onClick={() => void perform("save")}
                           >
                             Save conversation
@@ -711,6 +732,10 @@ export default function AudioExportPage() {
               }}
             />
           </details>
+          {ranges.length === 1 && (!originalId || ObjectId.isValid(originalId)) && (
+            <WavDownload key={JSON.stringify([ranges, originalId])} range={ranges[0]}
+              source={originalId} busy={busy} setBusy={setBusy} />
+          )}
         </fieldset>
         {originalId && !ObjectId.isValid(originalId)
           ? <p>Enter a valid original audio ID.</p>

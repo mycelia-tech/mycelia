@@ -93,6 +93,23 @@ export function useShortConversationAudio(
     else ref.current?.pause();
   }
 
+  // The timeline listens on window. Handle Space on document first while
+  // this clip owns the page, even after a pause releases the audio store.
+  useEffect(() => {
+    if (!enabled) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat ||
+        event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable ||
+        target.closest('input, textarea, select, button, [role="button"], audio, video'))) return;
+      event.preventDefault();
+      toggle();
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  });
+
   return {
     ready,
     playing,

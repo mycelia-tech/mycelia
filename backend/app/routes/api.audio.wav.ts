@@ -5,6 +5,8 @@ import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { Buffer } from "node:buffer";
 import { teeOutput } from "@/lib/subprocess.ts";
 
+const MAX_WAV_CHUNKS = 1000;
+class WavRangeLimit extends Error {}
 const SAMPLE_RATE = 16000;
 const MAX_CHUNK_DURATION_MS = 10000;
 const BYTES_PER_SECOND = SAMPLE_RATE * 2;
@@ -205,6 +207,10 @@ export async function apiAudioWavHandler(
     );
     res.send(Buffer.from(wavFile));
   } catch (error) {
+    if (error instanceof WavRangeLimit) {
+      res.status(413).json({ error: error.message });
+      return;
+    }
     if (error instanceof Error && error.message === "Unauthorized") {
       return;
     }
@@ -221,6 +227,10 @@ export async function readIntervalWav(
   endDate: Date,
   originalId?: ObjectId,
 ) {
+  // WAV is assembled in memory. Also bound sparse requests padded with silence.
+  if (+endDate - +startDate > MAX_WAV_CHUNKS * MAX_CHUNK_DURATION_MS) {
+    throw new WavRangeLimit("WAV supports at most 10,000 seconds. Shorten the range or choose M4A.");
+  }
   const mongoResource = await getMongoResource(auth);
 
   const queryStart = new Date(
@@ -241,10 +251,12 @@ export async function readIntervalWav(
     action: "find",
     collection: "audio_chunks",
     query,
-    options: { sort: { start: 1 } },
+    options: { sort: { start: 1 }, limit: MAX_WAV_CHUNKS + 1 },
   }) as any[];
 
-  console.log(`got ${chunks.length} chunks`);
+  if (chunks.length > MAX_WAV_CHUNKS) {
+    throw new WavRangeLimit("WAV supports at most 1,000 chunks including decoder pre-roll. Shorten the range or choose M4A.");
+  }
 
   if (chunks.length === 0) {
     return null;

@@ -5,9 +5,9 @@
 ### Meeting export and playback
 
 - Choose an interval on Timeline, select several Conversations or start from a source recording. Preview the edges and review missing audio. Selected clips play in chronological order without the breaks between them. Within a clip, missing audio becomes silence.
-- Download M4A audio or a ZIP with the available transcript, subtitles, searchable offline player and optional recap. Choose compact audio for a smaller attachment. Generating a recap sends text to the configured model, which can be a cloud service. Review the contents before sharing.
+- Download M4A audio or a ZIP with the available transcript, subtitles, searchable offline player and optional recap. Choose compact audio for a smaller attachment. Generating a recap sends text to the configured model, which can be a cloud service. Review the contents before sharing. Direct WAV downloads remain available without a meeting preview and reject oversized requests (1,000 chunks including pre-roll or 10,000 seconds).
 - Save selected intervals and a recap as a separate conversation. Switch clips in its player without changing the originals. Short conversations use browser playback.
-- See numbered speakers in raw transcripts, conversations and exports after diarization. Numbers are local to a recording and processing run. Confirmed speaker names require a separate opt-in for export. Spoken or written names may still appear in the content.
+- See numbered speakers in raw transcripts, conversations and exports after diarization. Numbers are assigned within the displayed range, recording and processing run. They can change as you load earlier turns. Confirmed speaker names require a separate opt-in for export. Spoken or written names may still appear in the content.
 
 ### Voice Memos Bridge on macOS
 
@@ -16,7 +16,7 @@
 
 ### Upgrade
 
-This source prerelease adds no database migration. Update the frontend and backend together. The backend needs FFmpeg with Opus and AAC and temporary disk space for decoded audio. Rebuild the native Bridge separately if used. Check its saved automatic import setting before relaunching. Keep the previous revision and a backup for rollback.
+This source prerelease adds no database migration. Update the frontend and backend together. The backend needs FFmpeg with Opus and AAC and temporary disk space for decoded audio. Rebuild the native Bridge separately if used. Check its saved automatic import setting before relaunching. Login startup was not tested through an actual macOS sign-out or reboot. Keep the previous revision and a backup for rollback.
 
 [Full comparison](https://github.com/mycelia-tech/mycelia/compare/v2026.12.26-rc.1...v2026.12.27-rc.1)
 
