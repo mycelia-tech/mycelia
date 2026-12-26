@@ -80,13 +80,26 @@ def is_job_cancelled() -> bool:
     return bool(event and event.is_set())
 
 
+class _ProviderAdapter(requests.adapters.HTTPAdapter):
+    """Keep each inference POST on its own transport, even without a close reply."""
+
+    def send(self, request, **kwargs):
+        try:
+            return super().send(request, **kwargs)
+        finally:
+            # A server may honor Connection: close without echoing it. Forget
+            # the pool before a later request can reuse the half-closed socket.
+            # The caller still owns the current response and its body.
+            self.close()
+
+
 def new_provider_session() -> requests.Session:
     """Create a job-local provider session without Mycelia credentials."""
     session = requests.Session()
     # Avoid reusing a connection as the provider's keep-alive timeout expires.
     # An interrupted POST still fails once; inference must not be replayed.
     session.headers["Connection"] = "close"
-    adapter = requests.adapters.HTTPAdapter(
+    adapter = _ProviderAdapter(
         pool_connections=1,
         pool_maxsize=1,
         max_retries=0,

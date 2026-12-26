@@ -51,6 +51,10 @@ def provider_http_server():
                 self.connection.shutdown(SHUT_RDWR)
                 self.connection.close()
                 return
+            if self.path == "/keep-open":
+                # Deliberately ignore the request header to catch pool reuse
+                # deterministically, without depending on TCP close timing.
+                self.close_connection = False
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -103,6 +107,15 @@ class DiarizationRuntimeTest(TestCase):
             finally:
                 job_session_var.reset(session_context)
                 job_token_var.reset(token_context)
+
+    def test_provider_does_not_reuse_a_socket_left_open_by_the_server(self):
+        with provider_http_server() as (url, observed), new_provider_session() as provider:
+            provider.trust_env = False
+            for _ in range(2):
+                response = provider.post(url + "/keep-open", data=b"sample", timeout=(1, 1))
+                self.assertEqual(response.json(), {})
+            self.assertEqual(len(observed), 2)
+            self.assertIsNot(observed[0]["connection"], observed[1]["connection"])
 
     def test_provider_disconnect_after_post_is_not_retried(self):
         with provider_http_server() as (url, observed), new_provider_session() as provider:

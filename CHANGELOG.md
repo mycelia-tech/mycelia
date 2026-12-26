@@ -12,6 +12,7 @@
 
 - Protect manual Telegram links during person merges and deletion. Conflicting links require an explicit unlink. An owner can reconnect an author whose old person was deleted.
 - Score enrollment samples locally with the Python worker. The worker image now downloads and verifies the DNSMOS model at build time. Rebuild it before using quality previews.
+- Use a fresh connection for each diarization request. A dropped response does not trigger an automatic replay of the audio.
 - Keep test imports separate from desktop ingestion. Restore frozen dependency installation and Linux compatibility for the verification jobs.
 
 ### Upgrade
