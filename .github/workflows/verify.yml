@@ -33,7 +33,7 @@ jobs:
           python-version: '3.12'
       - name: System dependencies
         if: matrix.group == 'backend' || matrix.group == 'python'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg portaudio19-dev
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg portaudio19-dev libimage-exiftool-perl
       - name: Install isolated browser test runtime
         if: matrix.group == 'e2e'
         working-directory: frontend

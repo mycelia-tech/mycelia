@@ -54,6 +54,11 @@ the runner exits, including after a crash, and the same file must remain in plac
 Legacy runners do not participate in this lock. Existing running test Mongo/Redis
 containers are reported for inspection; the runner never stops another run.
 
+The full `deno task verify backend` command runs three sequential Deno test
+shards. Each releases its test databases before the next starts. Install
+FFmpeg and ExifTool locally for the media tests. A focused run through
+`app/tests/run-backend-tests.ts` still uses one pair by default.
+
 Test Mongo has a 1 GiB memory limit, 1 CPU and 256 MiB WiredTiger cache. Test Redis
 has 256 MiB memory, 0.5 CPU, a 128 MiB data limit and `noeviction`, so exhaustion
 fails explicitly. Both containers have swap disabled; actual limits and loopback

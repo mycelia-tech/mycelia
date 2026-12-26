@@ -232,6 +232,17 @@ Deno.test("runner rejects parallelism, checking overrides, foreign paths and arb
   throws(() => parseTestArguments(["--filter"]));
 });
 
+Deno.test("only the three sequential verification shards are allowed", () => {
+  for (const part of [1, 2, 3]) {
+    const arg = `--shard=${part}/3`;
+    deepStrictEqual(parseTestArguments([arg]), [arg]);
+  }
+  for (const arg of ["--shard=0/3", "--shard=4/3", "--shard=1/0", "--shard=1/3 --parallel"]) {
+    throws(() => parseTestArguments([arg]));
+  }
+  throws(() => parseTestArguments(["--shard=1/3", "--shard=2/3"]));
+});
+
 Deno.test("fixture setup failure unwinds earlier resources and always clears registry", async () => {
   const events: string[] = [];
   await rejects(

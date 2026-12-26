@@ -172,6 +172,11 @@ export function parseTestArguments(args: string[]): string[] {
       accepted.push(arg, filter);
     } else if (arg.startsWith("--filter=") && arg.length > 9) {
       accepted.push(arg);
+    } else if (/^--shard=[123]\/3$/.test(arg)) {
+      if (accepted.some((option) => option.startsWith("--shard="))) {
+        throw new Error("Only one test shard can run per database pair");
+      }
+      accepted.push(arg);
     } else if (arg === "--trace-leaks") {
       accepted.push(arg);
     } else if (!arg.startsWith("-") && arg.length && !arg.includes("://")) {

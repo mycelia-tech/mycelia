@@ -29,7 +29,9 @@ const groups: Record<string, { cwd?: string; command: string[] }[]> = {
   }],
   backend: [
     { cwd: "backend", command: ["deno", "lint"] },
-    {
+    // Each invocation owns a fresh bounded Mongo/Redis pair. Deno splits
+    // the full file list, so new test modules are included automatically.
+    ...[1, 2, 3].map((part) => ({
       cwd: "backend",
       command: [
         "deno",
@@ -43,8 +45,9 @@ const groups: Record<string, { cwd?: string; command: string[] }[]> = {
         "--allow-env",
         "--deny-read=.env,../.env",
         "app/tests/run-backend-tests.ts",
+        `--shard=${part}/3`,
       ],
-    },
+    })),
   ],
   frontend: [
     { cwd: "frontend", command: ["deno", "lint"] },
