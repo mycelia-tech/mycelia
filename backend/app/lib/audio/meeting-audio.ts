@@ -70,15 +70,12 @@ export async function measureChunks(
           const index = Number(fields[0]), size = Number(fields[4]);
           if (
             !Number.isInteger(index) || index < 0 || index >= sizes.length ||
-            !Number.isSafeInteger(size) || size <= 0
+            !Number.isSafeInteger(size) || size < 0
           ) throw new Error("Invalid audio duration");
           sizes[index] += size;
         }
         for (const [i, size] of sizes.entries()) {
-          if (!size || size > CHUNK_MS * BYTES_PER_MS) {
-            throw new Error("Cannot measure audio");
-          }
-          durations.set(keys[missing[i]], Math.floor(size / BYTES_PER_MS));
+          durations.set(keys[missing[i]], decodedMilliseconds(size));
         }
       }
       for (const [i, digest] of keys.entries()) {
@@ -92,6 +89,18 @@ export async function measureChunks(
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+}
+
+// Successful decoding can leave an empty encoder tail. Keep the same
+// whole-ms truncation as stored Date timestamps without widening user-selected cuts.
+export function decodedMilliseconds(size: number) {
+  if (
+    !Number.isSafeInteger(size) || size < 0 || size % 2 ||
+    size > CHUNK_MS * BYTES_PER_MS
+  ) {
+    throw new Error("Cannot measure audio");
+  }
+  return Math.floor(size / BYTES_PER_MS);
 }
 
 export function chunkDigest(bytes: Uint8Array) {

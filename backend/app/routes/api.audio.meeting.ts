@@ -51,7 +51,8 @@ export async function meetingHandler(req: Request, res: Response) {
   if (!parsed.success) {
     return res.status(400).json({ error: "Invalid meeting selection" });
   }
-  const { action, originalId, revision, recap } = parsed.data;
+  const { action, revision, recap } = parsed.data;
+  const originalId = parsed.data.originalId?.toLowerCase();
   const ranges = mergeRanges(parsed.data.ranges);
   if (durationMs(ranges) > maxMeetingMs) {
     return res.status(400).json({ error: "Select up to six hours of audio" });
@@ -97,7 +98,10 @@ export async function meetingHandler(req: Request, res: Response) {
     const data = await mongo({
       action: "find",
       collection: "audio_chunks",
-      query: { _id: { $in: batch.map((id) => new ObjectId(id)) } },
+      query: {
+        _id: { $in: batch.map((id) => new ObjectId(id)) },
+        ...(originalId ? { original_id: new ObjectId(originalId) } : {}),
+      },
       options: { projection: { data: 1 } },
     }) as { _id: ObjectId; data: Uint8Array | { buffer: Uint8Array } }[];
     const bytes = new Map(
@@ -114,15 +118,21 @@ export async function meetingHandler(req: Request, res: Response) {
       return value;
     });
   };
+  // Keep the selector populated from metadata. Unselected sources must
+  // never be fetched or decoded, even when their timestamps overlap.
+  const chosen = originalId
+    ? chunks.filter((c) => String(c.original_id) === originalId)
+    : chunks;
   const measured = await measureChunks(
-    chunks.map((c) => String(c._id)),
+    chosen.map((c) => String(c._id)),
     load,
     () => res.destroyed,
   );
+  const audible = chosen.filter((c) => measured.get(String(c._id))!.ms > 0);
   const starts = new Set(
-    chunks.map((c) => String(c.original_id) + ":" + (+c.start)),
+    audible.map((c) => String(c.original_id) + ":" + (+c.start)),
   );
-  const parts = chunks.map((c) => {
+  const parts = audible.map((c) => {
     const source = String(c.original_id);
     const file = byId.get(source);
     const start = +c.start;
@@ -143,14 +153,14 @@ export async function meetingHandler(req: Request, res: Response) {
       end: Math.min(start + slot, fileEnd),
     };
   }).filter((p) => ranges.some((r) => p.start < r.end && p.end > r.start));
-  const sources = [...new Set(parts.map((p) => p.source))].map((id, i) => ({
+  const alternatives = originalId
+    ? ids
+    : [...new Set(parts.map((p) => p.source))];
+  const sources = alternatives.map((id, i) => ({
     id,
     name: byId.get(id)?.name || `Recording ${i + 1}`,
   }));
-  const plan = planAudio(
-    parts.filter((p) => !originalId || p.source === originalId),
-    ranges,
-  );
+  const plan = planAudio(parts, ranges);
   const docs = plan.clips.length && !plan.conflict
     ? await mongo({
       action: "find",

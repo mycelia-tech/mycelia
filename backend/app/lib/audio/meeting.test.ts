@@ -2,7 +2,11 @@ import { expect } from "@std/expect";
 import { strFromU8, unzipSync } from "fflate";
 import { mergeRanges } from "@myceliasdk/meeting.ts";
 import { meetingText, meetingZip, planAudio } from "./meeting.ts";
-import { encodeMeeting } from "./meeting-audio.ts";
+import {
+  decodedMilliseconds,
+  encodeMeeting,
+  measureChunks,
+} from "./meeting-audio.ts";
 
 Deno.test("Overlapping and touching selections count once without spanning exclusions", () => {
   const ranges = [{ start: 3000, end: 5000 }, { start: 0, end: 1000 }, {
@@ -302,4 +306,86 @@ Deno.test("A one-millisecond overlap cannot export a confirmed name", () => {
   );
   expect(result.transcript).toBe("[00:00:00] Speaker ? — Hello\n");
   expect(result.srt).not.toContain("Private");
+});
+
+Deno.test("Decoded speech and words retain fractional millisecond tails without extending a cut", async () => {
+  const samples = 84586;
+  const out = await new Deno.Command("ffmpeg", {
+    args: [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=sample_rate=16000:duration=6",
+      "-af",
+      "atrim=end_sample=84586",
+      "-c:a",
+      "libopus",
+      "-ar",
+      "16000",
+      "-f",
+      "opus",
+      "pipe:1",
+    ],
+  }).output();
+  expect(out.success).toBe(true);
+  const measured = await measureChunks(
+    ["1"],
+    () => Promise.resolve([out.stdout]),
+    () => false,
+  );
+  const end = measured.get("1")!.ms;
+  expect(end).toBe(5286);
+  const storedEnd = new Date(samples / 16000 * 1000);
+  expect(+storedEnd).toBe(end);
+  for (
+    const words of [undefined, [{
+      word: "Final",
+      start: 5,
+      end: samples / 16000,
+    }]]
+  ) {
+    const docs = [{
+      original: "A",
+      start: new Date(0),
+      end: storedEnd,
+      segments: [{ text: "Final", start: 5, end: samples / 16000, words }],
+    }];
+    const audio = [{ id: "1", source: "A", start: 0, end }];
+    const full = meetingText(
+      docs,
+      planAudio(audio, [{ start: 0, end: 6000 }]).coverage,
+    );
+    expect(full.omitted).toBe(0);
+    expect(full.transcript).toBe("[00:00:05] Final\n");
+    expect(
+      meetingText(docs, planAudio(audio, [{ start: 0, end }]).coverage)
+        .transcript,
+    )
+      .toBe("[00:00:05] Final\n");
+    expect(
+      meetingText(docs, planAudio(audio, [{ start: 0, end: end - 1 }]).coverage)
+        .transcript,
+    ).toBe("");
+  }
+});
+Deno.test("An empty decoded tail adds no coverage, while invalid Opus fails", async () => {
+  const parts = [{ id: "1", source: "A", start: 0, end: 10000 }, {
+    id: "2",
+    source: "A",
+    start: 10000,
+    end: 10000 + decodedMilliseconds(0),
+  }];
+  const plan = planAudio(parts, [{ start: 0, end: 11000 }]);
+  expect(plan.clips.length).toBe(1);
+  expect(plan.gaps).toEqual([{ start: 10000, end: 11000 }]);
+  await expect(
+    measureChunks(
+      ["bad"],
+      () => Promise.resolve([new Uint8Array([0])]),
+      () => false,
+    ),
+  )
+    .rejects.toThrow("Could not decode");
 });

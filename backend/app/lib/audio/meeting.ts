@@ -105,7 +105,9 @@ export function meetingText(
       ) continue;
       const base = +doc.start;
       if (base >= range.end || +doc.end <= range.start) continue;
-      const absolute = (seconds: number) => base + Math.round(seconds * 1000);
+      // Match Date construction in transcriptionToUtterances: a full
+      // conversation must retain its last word without extending a user cut.
+      const absolute = (seconds: number) => Math.trunc(base + seconds * 1000);
       const local = selected.filter((t) =>
         t.source === String(doc.original_id ?? doc.original ?? "") && t.source
       );

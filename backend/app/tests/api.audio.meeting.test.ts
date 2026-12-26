@@ -73,6 +73,7 @@ Deno.test(
           action: string,
           revision?: string,
           continuous = false,
+          originalId?: string,
         ) => {
           const h = new Headers(headers);
           h.set("Content-Type", "application/json");
@@ -84,6 +85,7 @@ Deno.test(
               action,
               revision,
               recap: "Reviewed",
+              originalId,
               ranges: continuous ? [{ start: epoch, end: epoch + 3000 }] : [
                 { start: epoch, end: epoch + 1000 },
                 { start: epoch + 20000, end: epoch + 21000 },
@@ -147,6 +149,24 @@ Deno.test(
         expect(strFromU8(archive["transcript.txt"])).toBe(short.transcript);
         const h = new Headers(headers);
         h.set("Connection", "close");
+        // Metadata for B must remain available even when its bytes are corrupt.
+        await db.collection("audio_chunks").updateOne({ original_id: b }, {
+          $set: { start: at(0), data: new Uint8Array([0]) },
+        });
+        const source = a.toHexString().toUpperCase();
+        const onlyA = await (await call("preview", undefined, true, source))
+          .json();
+        expect(onlyA.conflict).toBe(false);
+        expect(onlyA.sources.map((item: { id: string }) => item.id).sort())
+          .toEqual([String(a), String(b)].sort());
+        expect(onlyA.transcript).toBe("[00:00:00] Edited\n");
+        const filtered = await call("zip", onlyA.revision, true, source);
+        expect(filtered.status).toBe(200);
+        const selected = unzipSync(
+          new Uint8Array(await filtered.arrayBuffer()),
+        );
+        expect(strFromU8(selected["transcript.txt"])).toBe(onlyA.transcript);
+        expect(selected["meeting.m4a"].length).toBeGreaterThan(100);
         // More chunks than the Mongo default, including overlapping recordings.
         // Dummy bytes must be rejected before any decoder is run.
         await db.collection("audio_chunks").insertMany(
