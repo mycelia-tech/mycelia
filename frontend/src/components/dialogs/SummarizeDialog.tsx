@@ -34,6 +34,8 @@ interface SummarizeDialogProps {
   startDate: Date;
   endDate: Date;
   objectId?: string;
+  initialNotes?: string;
+  onQueued?: (jobId: string) => void;
   title?: string;
   description?: string;
   defaultModel?: string;
@@ -45,12 +47,15 @@ export function SummarizeDialog({
   startDate,
   endDate,
   objectId,
+  initialNotes = "",
+  onQueued,
   title = "Summarize Range",
   description =
     "Create a summary of all conversations within the selected time range.",
   defaultModel = "small",
 }: SummarizeDialogProps) {
   const [summarizePrompt, setSummarizePrompt] = useState("");
+  const [recordingNotes, setRecordingNotes] = useState(initialNotes);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>(defaultModel);
   // Set when the model was picked from a specific provider's group; the job
@@ -58,12 +63,6 @@ export function SummarizeDialog({
   const [selectedProviderId, setSelectedProviderId] = useState<
     string | undefined
   >(undefined);
-  const [configuredDefaultModel, setConfiguredDefaultModel] = useState(
-    defaultModel,
-  );
-  const [configuredModelSource, setConfiguredModelSource] = useState(
-    "Inference default",
-  );
   const [modelSource, setModelSource] = useState("Inference default");
   const [selectedPromptId, setSelectedPromptId] = useState<string>("custom");
   const [jobStatus, setJobStatus] = useState<string | null>(null);
@@ -71,6 +70,11 @@ export function SummarizeDialog({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!open) setRecordingNotes(initialNotes);
+  }, [open, initialNotes]);
+
+  useEffect(() => {
+    let active = true;
     if (open) {
       const fetchData = async () => {
         setLoadingDefaults(true);
@@ -98,6 +102,7 @@ export function SummarizeDialog({
               }),
             ]);
 
+          if (!active) return;
           const config = configData ? zServerConfig.parse(configData) : null;
           const parsedPrompts = z.array(zPrompt).parse(promptsData);
           setPrompts(parsedPrompts);
@@ -119,8 +124,6 @@ export function SummarizeDialog({
           const inferenceSource = workerModel
             ? "Summaries route"
             : "Inference default";
-          setConfiguredDefaultModel(inferenceDefault);
-          setConfiguredModelSource(inferenceSource);
           setSelectedModel(inferenceDefault);
           setModelSource(inferenceSource);
 
@@ -135,16 +138,20 @@ export function SummarizeDialog({
             }
           }
         } catch (e) {
+          if (!active) return;
           console.error("Failed to fetch prompts or config", e);
           setError("Failed to load prompts");
         } finally {
-          setLoadingDefaults(false);
+          if (active) setLoadingDefaults(false);
         }
       };
       fetchData();
     } else {
       resetDialog();
     }
+    return () => {
+      active = false;
+    };
   }, [open, defaultModel]);
 
   const resetDialog = () => {
@@ -154,36 +161,21 @@ export function SummarizeDialog({
     setSelectedPromptId("custom");
   };
 
+  const selectedPrompt = prompts.find((p) =>
+    p._id.toString() === selectedPromptId
+  );
+
   const handlePromptChange = (promptId: string) => {
     setSelectedPromptId(promptId);
-    if (promptId === "custom") {
-      setSummarizePrompt("");
-      // Reset model to default when switching to custom prompt
-      setSelectedModel(configuredDefaultModel);
-      setSelectedProviderId(undefined);
-      setModelSource(configuredModelSource);
-    } else {
-      const prompt = prompts.find((p) => p._id.toString() === promptId);
-      if (prompt) {
-        setSummarizePrompt(prompt.text);
-        setSelectedModel(configuredDefaultModel);
-        setSelectedProviderId(undefined);
-        setModelSource(configuredModelSource);
-      }
-    }
+    setSummarizePrompt(
+      prompts.find((p) => p._id.toString() === promptId)?.text ?? "",
+    );
   };
 
   const handleSubmit = async () => {
     if (loadingDefaults) return;
     setJobStatus("starting");
     setError(null);
-
-    // Get the selected prompt's name for tracking
-    const selectedPrompt = prompts.find((p) =>
-      p._id.toString() === selectedPromptId
-    );
-    const promptName = selectedPrompt?.name ||
-      (selectedPromptId === "custom" ? "Custom" : undefined);
 
     try {
       const response = await callResource("jobs", {
@@ -192,14 +184,21 @@ export function SummarizeDialog({
           type: "summarization",
           start: startDate,
           end: endDate,
-          prompt: summarizePrompt || undefined,
-          promptName: promptName,
-          model: selectedModel || undefined,
+          ...(summarizePrompt.trim()
+            ? {
+              prompt: summarizePrompt,
+              promptName: selectedPrompt?.name ?? "Custom",
+            }
+            : {}),
+          ...(recordingNotes.trim()
+            ? { recordingNotes: recordingNotes.trim() }
+            : {}),
+          ...(selectedModel ? { model: selectedModel } : {}),
           // Omit rather than pass undefined: EJSON turns undefined into null.
           ...(selectedProviderId
             ? { providerProfileId: selectedProviderId }
             : {}),
-          objectId: objectId || undefined,
+          ...(objectId ? { objectId, allowExisting: true } : {}),
         },
         trigger: {
           type: "manual",
@@ -216,9 +215,12 @@ export function SummarizeDialog({
 
       // Job enqueued successfully - close dialog immediately and show toast
       toast.success("Summarization job queued", {
-        description: "Check Jobs page to track progress.",
+        description: onQueued
+          ? "The new version will appear here."
+          : "Check Jobs to track progress.",
         duration: 5000,
       });
+      onQueued?.(jobId);
       onOpenChange(false);
     } catch (e) {
       console.error("Failed to start summarization", e);
@@ -243,7 +245,7 @@ export function SummarizeDialog({
       case "failed":
         return "Failed";
       default:
-        return "Start Job";
+        return "Generate summary";
     }
   };
 
@@ -255,7 +257,7 @@ export function SummarizeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -304,11 +306,11 @@ export function SummarizeDialog({
               onValueChange={handlePromptChange}
               disabled={loadingDefaults || isJobInProgress || isJobComplete}
             >
-              <SelectTrigger>
+              <SelectTrigger id="prompt-select">
                 <SelectValue placeholder="Select prompt" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="custom">Custom / None</SelectItem>
+                <SelectItem value="custom">Custom instructions</SelectItem>
                 {prompts.map((prompt) => (
                   <SelectItem
                     key={prompt._id.toString()}
@@ -319,13 +321,37 @@ export function SummarizeDialog({
                 ))}
               </SelectContent>
             </Select>
+            {selectedPrompt?.description && (
+              <p className="text-xs text-muted-foreground">
+                {selectedPrompt.description}
+              </p>
+            )}
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="prompt">System Prompt</Label>
+            <Label htmlFor="recording-notes">
+              Notes for this recording (optional)
+            </Label>
+            <Textarea
+              id="recording-notes"
+              placeholder="Agenda, name spellings or a question to focus on…"
+              value={recordingNotes}
+              onChange={(e) => setRecordingNotes(e.target.value)}
+              maxLength={4000}
+              disabled={isButtonDisabled}
+            />
+            <p className="text-xs text-muted-foreground">
+              Sent with the transcript and saved with this version.
+            </p>
+          </div>
+          <details open={selectedPromptId === "custom"}>
+            <summary className="cursor-pointer text-sm font-medium">
+              Edit instructions
+            </summary>
             <Textarea
               id="prompt"
-              placeholder="You are a helpful assistant..."
+              aria-label="System prompt"
+              placeholder="Leave blank to use the default instructions."
               value={summarizePrompt}
               onChange={(e) => {
                 setSummarizePrompt(e.target.value);
@@ -333,10 +359,10 @@ export function SummarizeDialog({
                   setSelectedPromptId("custom");
                 }
               }}
-              className="min-h-[100px]"
+              className="mt-2 min-h-[160px]"
               disabled={loadingDefaults || isJobInProgress || isJobComplete}
             />
-          </div>
+          </details>
         </div>
         <DialogFooter>
           <Button onClick={handleSubmit} disabled={isButtonDisabled}>

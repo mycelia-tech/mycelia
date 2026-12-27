@@ -13,6 +13,7 @@ export function summaryPreview(text: string): string {
     /(?:^|\n)#{1,6}\s+(?:summary|резюме|сводка|краткое содержание)\s*\n([\s\S]*?)(?=\n#{1,6}\s|$)/i,
   );
   return (section?.[1] ?? text)
+    .replace(/[ \t]*\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^[#>*-]+\s*/gm, "")
     .replace(/\*\*|__/g, "")

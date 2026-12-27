@@ -842,6 +842,7 @@ const ObjectDetailPage = () => {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Summary - with model selector, generate button, and history navigation */}
           <SummarySection
+            key={`${id}-${summaryJobId ?? ""}`}
             object={pendingChanges.summaries
               ? { ...object, summaries: pendingChanges.summaries }
               : object}

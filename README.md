@@ -270,6 +270,22 @@ export does not create a card or send files to anyone.
   Promises.
 - Per-object audio player with transcript sync and segment navigation.
 - LLM summarization with model selection and cost estimation.
+- **Recording Notes · Auto** opens with one takeaway, then lists agreed tasks,
+  short topic bullets and any open questions. The shared template is tuned
+  for Qwen and targets 300–400 words for long meetings. Short voice memos
+  can stay a single sentence. Interviews keep the speaker’s ideas and examples.
+  Choose **Detailed** for more context or **Actions** for a checklist.
+  Click a time in the note to read
+  the corresponding transcript excerpt. Use **Settings → Prompts** to edit
+  templates or choose the default for future summaries.
+- **Copy Markdown** and **Download .md** export the displayed summary with
+  its title and links back to Mycelia. Personal notes and other versions stay
+  out of the export. Opening transcript links requires access to the server.
+- On a single clip, **Regenerate** adds a version. Add optional notes about names, the agenda
+  or what to focus on. These go to the selected model with the transcript
+  and stay with that version. Review suggested tasks before acting on them.
+- For a conversation with multiple clips, use **Export meeting** to prepare
+  a new recap across the selection. The duration excludes gaps between clips.
 - Summary comparison (side-by-side, star/favorite).
 - Conversation bounds follow the selected transcript segments. Summaries use the
   speech within those bounds and quote an isolated utterance of up to three

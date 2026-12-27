@@ -84,6 +84,7 @@ const zObjectBase = z.object({
     date: z.date(),
     prompt: z.string().optional(),
     promptName: z.string().optional(),
+    recordingNotes: z.string().optional(),
     usage: z.object({
       promptTokens: z.number(),
       completionTokens: z.number(),
@@ -97,6 +98,7 @@ const zObjectBase = z.object({
       conversationId: z.string().optional(),
       conversationChunkIds: z.array(z.string()),
       transcriptionIds: z.array(z.string()),
+      transcriptionVersions: z.array(z.string()).optional(),
       coverageStart: z.string(),
       coverageEnd: z.string(),
       extractorJobId: z.string().optional(),

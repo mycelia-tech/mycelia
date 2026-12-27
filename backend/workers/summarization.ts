@@ -2,6 +2,12 @@ import type { Job } from "bullmq";
 import { z } from "zod";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
 import { getJobTimeoutMs } from "@/lib/jobs/job-timeouts.ts";
+import {
+  AUTO_NOTES,
+  buildRecordingInput,
+  formatRecordingTranscript,
+  linkRecordingSources,
+} from "@/lib/jobs/recording-notes.ts";
 import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
 import { zDateOrString, zObjectId } from "@myceliasdk/zod-json-schema.ts";
@@ -33,14 +39,14 @@ export const schema = z.object({
   start: zDateOrString().optional(),
   end: zDateOrString().optional(),
   prompt: z.string()
-    .default(
-      "You are a helpful assistant. Summarize the following conversation transcript. Extract key points, topics discussed, decisions made, and any action items. Be concise but comprehensive.",
-    )
+    .default(AUTO_NOTES.text)
     .describe(
       "System prompt for the summarization. This guides how the AI analyzes the conversation.",
     ),
   promptName: z.string().optional()
     .describe("Name of the prompt template used (for display in UI)"),
+  recordingNotes: z.string().trim().max(4000).optional()
+    .describe("Optional written context for this recording only"),
   model: z.string()
     .default("small")
     .describe(
@@ -83,6 +89,13 @@ export const schema = z.object({
 }).superRefine((value, ctx) => {
   const hasStart = value.start != null;
   const hasEnd = value.end != null;
+  if (value.recordingNotes && !value.objectId && !hasStart) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Written notes require a single recording or range",
+      path: ["recordingNotes"],
+    });
+  }
   if (hasStart !== hasEnd) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -135,6 +148,7 @@ export const summarySourceRefsSchema = z.object({
   conversationId: z.string().optional(),
   conversationChunkIds: z.array(z.string()),
   transcriptionIds: z.array(z.string()),
+  transcriptionVersions: z.array(z.string()).optional(),
   coverageStart: z.string(),
   coverageEnd: z.string(),
   extractorJobId: z.string().optional(),
@@ -160,11 +174,16 @@ function stringId(value: unknown): string | null {
 }
 
 export function buildSummarySourceRefs(
-  transcripts: Array<{ _id?: unknown }>,
+  transcripts: Array<{ _id?: unknown; asrVersion?: string }>,
   start: Date,
   end: Date,
   context: SummarySourceContext = {},
 ): SummarySourceRefs {
+  const sources = new Map<string, string>();
+  for (const transcript of transcripts) {
+    const id = stringId(transcript._id);
+    if (id) sources.set(id, transcript.asrVersion ?? "original");
+  }
   return {
     schemaVersion: "v1",
     selection: "time_range_overlap",
@@ -172,13 +191,10 @@ export function buildSummarySourceRefs(
     conversationChunkIds: Array.from(
       new Set((context.conversationChunkIds ?? []).filter(Boolean)),
     ),
-    transcriptionIds: Array.from(
-      new Set(
-        transcripts.map((item) => stringId(item._id)).filter(
-          (id): id is string => Boolean(id),
-        ),
-      ),
-    ),
+    transcriptionIds: [...sources.keys()],
+    ...(transcripts.some((t) => t.asrVersion)
+      ? { transcriptionVersions: [...sources.values()] }
+      : {}),
     coverageStart: start.toISOString(),
     coverageEnd: end.toISOString(),
     extractorJobId: context.extractorJobId,
@@ -195,15 +211,6 @@ function getConversationSourceContext(obj: any): SummarySourceContext {
     conversationChunkIds: chunkId ? [chunkId] : [],
     extractorJobId,
   };
-}
-
-function getTimestampMessage(date: Date): string {
-  return `[${date.toISOString()}]`;
-}
-
-function getSilenceMessage(gapMs: number): string {
-  const duration = Math.round(gapMs / 1000 / 60);
-  return `[Silence ${duration}m]`;
 }
 
 function hasNoSummaries(obj: any): boolean {
@@ -254,12 +261,25 @@ async function loadTranscripts(
       start: { $lt: end },
       end: { $gt: start },
     },
-    options: { sort: { start: 1 } },
+    options: {
+      sort: { start: 1 },
+      projection: {
+        _id: 1,
+        start: 1,
+        end: 1,
+        asrVersion: 1,
+        text: 1,
+        "segments.start": 1,
+        "segments.end": 1,
+        "segments.text": 1,
+      },
+    },
   }, { jwt, myceliaUrl });
 }
 
 type SummaryTranscript = {
   _id?: unknown;
+  asrVersion?: string;
   start: Date | string;
   end: Date | string;
   text?: string;
@@ -268,6 +288,7 @@ type SummaryTranscript = {
 
 type SummaryUtterance = {
   _id?: unknown;
+  asrVersion?: string;
   start: number;
   end: number;
   text: string;
@@ -307,7 +328,13 @@ export function selectSummaryUtterances(
       from = Math.max(from, rangeStart);
       to = Math.min(to, rangeEnd);
       if (from < to) {
-        selected.push({ _id: doc._id, start: from, end: to, text });
+        selected.push({
+          _id: doc._id,
+          ...(doc.asrVersion ? { asrVersion: doc.asrVersion } : {}),
+          start: from,
+          end: to,
+          text,
+        });
       }
     }
   }
@@ -338,25 +365,6 @@ export function transcriptOnlyReason(
   return minDurationForLlm > 0 && isSingleBriefUtterance(utterances)
     ? "Single brief utterance - transcript used directly"
     : null;
-}
-
-function buildPromptFromTranscripts(utterances: SummaryUtterance[]): string {
-  let lastEnd = utterances[0].start;
-  let promptText = getTimestampMessage(new Date(lastEnd)) + "\n";
-  for (const utterance of utterances) {
-    const gap = utterance.start - lastEnd;
-
-    if (gap > 30 * 1000) {
-      promptText += getTimestampMessage(new Date(lastEnd)) + "\n";
-      promptText += getSilenceMessage(gap) + "\n";
-      promptText += getTimestampMessage(new Date(utterance.start)) + "\n";
-    }
-
-    promptText += utterance.text + "\n";
-    lastEnd = Math.max(lastEnd, utterance.end);
-  }
-  promptText += getTimestampMessage(new Date(lastEnd));
-  return promptText;
 }
 
 function createTranscriptSummaryEntry(
@@ -415,7 +423,9 @@ function createLLMSummaryEntry(
     },
     date: new Date(),
     prompt: systemPrompt,
-    promptName: jobData.promptName,
+    promptName: jobData.promptName ??
+      (jobData.prompt === AUTO_NOTES.text ? AUTO_NOTES.name : undefined),
+    ...(jobData.recordingNotes ? { recordingNotes: jobData.recordingNotes } : {}),
     usage: completion.usage
       ? {
         promptTokens: completion.usage.prompt_tokens,
@@ -686,8 +696,6 @@ async function summarizeConversationRange(
         sourceContext.conversationId,
     },
   );
-  const promptText = buildPromptFromTranscripts(utterances);
-
   const modelAlias = jobData.model || "small";
   const minDurationForLlm = jobData.minDurationForLlm ?? 10;
   const durationSeconds = (end.getTime() - start.getTime()) / 1000;
@@ -697,7 +705,8 @@ async function summarizeConversationRange(
     durationSeconds,
     minDurationForLlm,
   );
-  if (reason) {
+  if (reason && !jobData.recordingNotes) {
+    const promptText = formatRecordingTranscript(utterances);
     console.log(`[summarization] Job ${job.id}: ${reason}`);
     const summaryEntry = createTranscriptSummaryEntry(
       promptText,
@@ -760,14 +769,10 @@ async function summarizeConversationRange(
     };
   }
 
-  // Load system prompt with priority: job data (includes default overrides) > schema default
-  const defaultPrompt =
-    "You are a helpful assistant. Summarize the following conversation transcript. Extract key points, topics discussed, decisions made, and any action items. Be concise but comprehensive.";
-  const systemPrompt = jobData.prompt || defaultPrompt;
-  const promptSource = jobData.prompt ? "job_data" : "default";
-
-  console.log(
-    `[summarization] Job ${job.id}: using system prompt from ${promptSource}`,
+  const { system: systemPrompt, user: promptText, cited } = buildRecordingInput(
+    jobData.prompt || AUTO_NOTES.text,
+    utterances,
+    jobData.recordingNotes,
   );
 
   // A new conversation also needs a title. It is produced in the SAME call
@@ -775,7 +780,7 @@ async function summarizeConversationRange(
   // call would re-send tokens and re-run the failover chain for no benefit.
   const wantsTitle = !existingObjectId;
   const combinedSystemPrompt = wantsTitle
-    ? `${systemPrompt}\n\nReturn JSON with exactly two fields: "summary" (the summary as described above) and "title" (a short plain-text title for the conversation, no formatting).`
+    ? `${systemPrompt}\n\nReturn JSON with exactly two fields: "summary" (the note as described above) and "title" (a specific 2–7 word title in the note's language, no formatting or source IDs).`
     : systemPrompt;
   const responseFormat = wantsTitle
     ? buildJsonSchemaResponseFormat(
@@ -826,12 +831,11 @@ async function summarizeConversationRange(
     maxTokens: jobData.maxTokens,
   });
   const combined = wantsTitle ? parseSummaryTitleResponse(rawContent) : null;
-  const summary = combined?.summary ?? rawContent;
-  const truncatedSummary = summary.length > 200
-    ? summary.slice(0, 200) + "..."
-    : summary;
+  const note = combined?.summary ?? rawContent;
+  const summary = cited ? linkRecordingSources(note, utterances, start) : note;
+  if (!summary) throw new Error("LLM_EMPTY_RESPONSE: no summary text");
   console.log(
-    `[summarization] Job ${job.id}: LLM returned summary (${summary.length} chars): "${truncatedSummary}"`,
+    `[summarization] Job ${job.id}: LLM returned summary (${summary.length} chars)`,
   );
 
   const summaryEntry = createLLMSummaryEntry(
@@ -873,7 +877,10 @@ async function summarizeConversationRange(
 
   // Title comes from the combined call above; a model that ignored the JSON
   // contract falls back to a locally derived title.
-  const title = combined?.title ?? deriveTitleFromPrompt(summary);
+  const stripSources = (text: string) =>
+    cited ? text.replace(/\[S\d+\]/gi, "").trim() : text;
+  const title = stripSources(combined?.title ?? "") ||
+    deriveTitleFromPrompt(stripSources(note));
   (summaryEntry as any).titleProvenance = {
     ...summaryEntry.provenance,
     task: "summary_title",
@@ -1102,7 +1109,11 @@ async function processConversation(
 
 /** Process the summarization job */
 export async function use(job: Job<JobData>): Promise<JobResult> {
-  const jobData = job.data as SummarizationJobData;
+  // The queue validates a JSON manifest, which cannot express the single-
+  // recording refinement on written notes. Check it before claiming any work.
+  const jobData = job.data.recordingNotes
+    ? schema.parse(job.data)
+    : job.data as SummarizationJobData;
   const jwt = Deno.env.get("MYCELIA_JWT")!;
   const myceliaUrl = env.MYCELIA_URL;
 

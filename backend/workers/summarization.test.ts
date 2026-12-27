@@ -310,3 +310,127 @@ Deno.test("hasPendingWork reports jobs worth starting, not just a boolean", asyn
     }),
   ).toBe(1);
 });
+
+Deno.test("regeneration appends a sourced version, keeping the selected model and the original star", async () => {
+  const start = new Date(1000);
+  const end = new Date(51000);
+  const id = "65b000000000000000000000";
+  const original = { text: "Old note", starred: true };
+  const recordingNotes = "Please check timing";
+  let writes = 0;
+  let calls = 0;
+  using _fetch = stub(globalThis, "fetch", (_request, init) => {
+    const body = EJSON.parse(String(init?.body));
+    const reply = (v: unknown) =>
+      Promise.resolve(new Response(EJSON.stringify(v)));
+    switch (body.action) {
+      case "get":
+        return reply({
+          _id: id,
+          version: 3,
+          summaries: [original],
+          timeRanges: [{ start, end }],
+        });
+      case "find":
+        return reply([{
+          _id: "a",
+          asrVersion: "v3",
+          start,
+          end,
+          segments: [
+            { start: 0, end: 1, text: "Субтитры делал DimaTorzok." },
+            { start: 5, end: 9, text: "Может, во вторник?" },
+            { start: 15, end: 18, text: "Нет, в пятницу." },
+          ],
+        }]);
+      case "completions": {
+        calls++;
+        expect(body.model).toBe("chosen");
+        expect(body.provider_profile_id).toBe("pinned");
+        expect(body.response_format).toBeUndefined();
+        const input = JSON.parse(body.messages[1].content);
+        expect(input.writtenNotes).toBe(recordingNotes);
+        expect(input.transcript).toContain("[S2] Нет, в пятницу.");
+        expect(body.messages[0].content).not.toContain(recordingNotes);
+        return reply({
+          model: "chosen",
+          choices: [{ message: { content: "В пятницу. [S2]" } }],
+        });
+      }
+      case "update":
+        if (body.field === "summaries") {
+          writes++;
+          expect(body.value).toHaveLength(2);
+          expect(body.value[0]).toEqual(original);
+          expect(body.value[1]).toMatchObject({
+            text: "В пятницу. [00:15](/transcript?start=16000&end=19000)",
+            recordingNotes,
+            promptName: "Recording Notes · Auto",
+            sourceRefs: {
+              transcriptionIds: ["a"],
+              transcriptionVersions: ["v3"],
+            },
+          });
+        }
+        return reply({});
+      default:
+        throw new Error(body.action);
+    }
+  });
+  const data = schema.parse({
+    type: "summarization",
+    objectId: id,
+    model: "chosen",
+    providerProfileId: "pinned",
+    allowExisting: true,
+    recordingNotes,
+  });
+  await use({ id: "test", data } as unknown as Job<JobData>);
+  expect(calls).toBe(1);
+  expect(writes).toBe(1);
+});
+
+Deno.test("written notes cannot bleed into a batch, including raw jobs from JSON manifests", async () => {
+  const data = { type: "summarization", recordingNotes: "For one recording" };
+  await expect(use({ id: "test", data } as unknown as Job<JobData>)).rejects
+    .toThrow("Written notes require a single recording");
+});
+
+Deno.test("a new range gets a plain title and linked Markdown from one structured completion", async () => {
+  const start = new Date(1000);
+  const end = new Date(31000);
+  let calls = 0;
+  using _fetch = stub(globalThis, "fetch", (_request, init) => {
+    const body = EJSON.parse(String(init?.body));
+    if (body.action === "find") {
+      return Promise.resolve(
+        Response.json([{ start, end, text: "Сегодня идём в библиотеку." }]),
+      );
+    }
+    if (body.action === "completions") {
+      calls++;
+      expect(body.response_format.json_schema.name).toBe("summary_with_title");
+      return Promise.resolve(Response.json({
+        model: "local",
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: "Идём в библиотеку. [S1]",
+              title: "Поход в библиотеку [S1]",
+            }),
+          },
+        }],
+      }));
+    }
+    expect(body.action).toBe("create");
+    expect(body.object.name).toBe("Поход в библиотеку");
+    expect(body.object.summaries[0].text).toBe(
+      "Идём в библиотеку. [00:00](/transcript?start=1000&end=31000)",
+    );
+    return Promise.resolve(Response.json({ insertedId: "new" }));
+  });
+  const data = schema.parse({ type: "summarization", start, end });
+  const result = await use({ id: "test", data } as unknown as Job<JobData>);
+  expect(result.success).toBe(true);
+  expect(calls).toBe(1);
+});

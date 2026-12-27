@@ -1669,6 +1669,28 @@ If Redis reconnects, the hub restores its reference-counted channels and the
 frontend invalidates canonical API queries because Pub/Sub cannot replay events
 that were emitted during the delivery gap.
 
+The worker assembles recording prompts in `backend/app/lib/jobs/recording-notes.ts`.
+Migration `0099_recording_notes.ts` seeds Auto, Detailed and Actions. It selects
+Auto only for the original unedited paragraph default. Migrations
+`0102_compact_recording_notes.ts` and `0103_recording_auto_v3.ts` upgrade Auto
+in place only if its name and text still match the preceding version.
+Keep versioned prompt snapshots immutable so upgrades and rollbacks can
+recognize the installed text. The Qwen-tuned instructions are shared by
+models using Auto. Length, section order and evidence density are prompt
+guidance. The worker does not truncate the transcript or the returned note to
+meet a word target. Custom defaults and previous generations remain available.
+Each job snapshots its instructions at enqueue time. Add
+`{{transcript_sources}}` to a custom template to opt in to
+numbered speech and links. The worker maps source IDs to filtered utterance
+ranges. The displayed offset is relative to the start of the recording range.
+The link opens the current transcript for that interval. The model chooses
+which statements each line supports, so verify important claims against speech.
+
+Optional `recordingNotes` are limited to 4,000 characters and one recording or
+range. Entering notes requests inference even on short clips. They are stored
+with the job and summary, separate from the system prompt. Batch jobs never
+inherit them. Manual regeneration appends a version and keeps previous stars.
+
 Extraction and summarization triggers run every five minutes. Source failures
 are retained and retried with bounded exponential backoff:
 

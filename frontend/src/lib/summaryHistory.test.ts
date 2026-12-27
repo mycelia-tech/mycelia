@@ -17,6 +17,8 @@ describe("summary history aggregation", () => {
     )
       .toBe("A decision about the project.");
     expect(summaryPreview("Plain summary.")).toBe("Plain summary.");
+    expect(summaryPreview("Релиз в пятницу. [00:09](/transcript?start=123&end=456)"))
+      .toBe("Релиз в пятницу.");
   });
   it("intersects period and amount before counting unique conversations or selecting reruns", () => {
     const pipeline = buildSummaryHistoryPipeline({
