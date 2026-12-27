@@ -6,6 +6,11 @@ import {
   RECORDING_TEMPLATES,
   SOURCE_DIRECTIVE,
 } from "./recording-notes.ts";
+import {
+  localizeAutoHeadings,
+  recordingLanguage,
+} from "./recording-language.ts";
+import { planRecordingTranslation } from "./recording-translation.ts";
 import { AUTO_NOTES_V1 } from "./recording-templates-v1.ts";
 import { applySummarizationDefaults } from "./summarization-defaults.ts";
 
@@ -37,7 +42,7 @@ Deno.test("compact Auto changes only the instructions and keeps the source seque
   expect(current.system).not.toBe(previous.system);
   expect(current.system).toContain("300–400");
   expect(current.system).toMatch(
-    /\n## Задачи\n\n- \[ \] [\s\S]*\n## [^\n]+\n\n- [\s\S]*\n## Открытые вопросы\n\n- /,
+    /\n## Action items\n\n- \[ \] [\s\S]*\n## [^\n]+\n\n- [\s\S]*\n## Open questions\n\n- /,
   );
 });
 
@@ -74,9 +79,9 @@ Deno.test("Auto's source and context rules stay localized without changing custo
   );
   expect(system).toContain("## Action items");
   expect(system).toContain("## Open questions");
-  expect(system).toContain("Не более двух ссылок");
-  expect(system).toContain("полю transcript");
-  expect(system).not.toContain("Each speech line");
+  expect(system).not.toMatch(/\p{Script=Cyrillic}/u);
+  expect(system).toContain("at most two");
+  expect(system).toContain("Each speech line");
   expect(JSON.parse(user).transcript).toBe(
     buildRecordingInput(AUTO_NOTES.text, speech).user,
   );
@@ -88,4 +93,127 @@ Deno.test("Auto's source and context rules stay localized without changing custo
   expect(custom.system).toContain("Each speech line");
   expect(custom.system).toContain("The input is JSON.");
   expect(custom.system).not.toContain("Не более двух ссылок");
+});
+
+Deno.test("English Auto uses English throughout even with Russian written notes and a title", () => {
+  const input = buildRecordingInput(
+    AUTO_NOTES.text,
+    speech,
+    "Пиши по-русски",
+    true,
+  );
+  expect(input.language).toBe("en");
+  expect(input.system).not.toMatch(/\p{Script=Cyrillic}/u);
+  expect(input.system).toContain("Return JSON");
+  expect(JSON.parse(input.user).writtenNotes).toBe("Пиши по-русски");
+});
+
+Deno.test("Auto selects Russian at the V3 threshold without counting metadata or notes", () => {
+  const ru = "Мы решили что нужно запустить сервис завтра";
+  const en = "The team will ship the update next week if all the tests pass";
+  const mixed = [{ ...speech[0], text: "[00:10] Speaker 1: " + ru + " " + en }];
+  const input = buildRecordingInput(
+    AUTO_NOTES.text,
+    mixed,
+    en.repeat(20),
+    true,
+  );
+  expect(input.language).toBe("ru");
+  expect(input.system).toContain("## Задачи");
+  expect(input.system).toContain("## Открытые вопросы");
+  expect(input.system).not.toContain("## Action items");
+  expect(input.system).toContain("Не более двух ссылок");
+  expect(input.system).toContain("полю transcript");
+  expect(input.system).toContain("Верни JSON");
+  expect(recordingLanguage([...mixed, { text: "later" }])).toBe("en");
+});
+
+Deno.test("Auto leaves other languages and ambiguous speech to a prompt without a fixed example", () => {
+  for (
+    const text of [
+      "Tenemos que cambiar el lugar del taller.",
+      "Я надішлю звіт завтра.",
+      "今日は会議です。",
+      "GitHub API",
+      "[шум]",
+    ]
+  ) {
+    const input = buildRecordingInput(AUTO_NOTES.text, [{
+      ...speech[0],
+      text,
+    }]);
+    expect(input.language).toBe("auto");
+    expect(input.system).not.toContain("## Action items");
+    expect(input.system).not.toContain("## Задачи");
+    expect(input.system).toContain("main language");
+  }
+  for (
+    const text of [
+      AUTO_NOTES.text + " extra",
+      ...RECORDING_TEMPLATES.slice(1).map((t) => t.text),
+    ]
+  ) {
+    const input = buildRecordingInput(text, speech);
+    expect(input.language).toBeUndefined();
+    expect(localizeAutoHeadings("## Задачи", input.language)).toBe("## Задачи");
+  }
+});
+
+Deno.test("Auto normalizes only standalone reserved headings, both ways", () => {
+  const note =
+    "The room is closed. [S1]\n\n## **Задачи:**\n- [ ] Email Lucy. [S2]\n\n## Задачи проекта\n- Quote: Задачи\n\n## Открытые вопросы\r\n- Is it open? [S3]";
+  const en = note.replace("**Задачи:**", "Action items").replace(
+    "Открытые вопросы",
+    "Open questions",
+  );
+  expect(localizeAutoHeadings(note, "en")).toBe(en);
+  expect(localizeAutoHeadings(note, "auto")).toBe(en);
+  expect(localizeAutoHeadings(en, "ru")).toBe(
+    note.replace("**Задачи:**", "Задачи"),
+  );
+  expect(localizeAutoHeadings(en, "en")).toBe(en);
+});
+
+Deno.test("translation edits only the matched words, preserving titles, links and literal identifiers", () => {
+  const note =
+    "Сегодня 가장 приятное — проверить GitHub и Qwen. [S1]\n\n- Мы согласовали deadline к 18:00. [S2]\n- `git pull` и [ссылка](https://example.org).";
+  const plan = planRecordingTranslation(note, "План запуска", "ru")!;
+  expect(JSON.parse(plan.messages[1].content)).toMatchObject({
+    w0: { phrase: "가장" },
+    w1: { phrase: "deadline" },
+  });
+  expect(plan.apply('{"w0":"самое","w1":"срок"}')).toEqual({
+    title: "План запуска",
+    note: note.replace("가장", "самое").replace("deadline", "срок"),
+  });
+  expect(plan.apply('{"w0":"[S42]","w1":"в 19:00"}').note).toBe(note);
+  for (const language of [undefined, "auto"] as const) {
+    expect(planRecordingTranslation(note, "", language)).toBeUndefined();
+  }
+  expect(
+    planRecordingTranslation(
+      "Сохрани GitHub API и `npm start`. [S3]",
+      "Релиз",
+      "ru",
+    ),
+  ).toBeUndefined();
+  expect(
+    planRecordingTranslation("Meet Олег at Starbucks. [S1]", "New York", "en"),
+  ).toBeUndefined();
+});
+
+Deno.test("translation never lets a returned phrase rewrite another line or markup", () => {
+  const plan = planRecordingTranslation(
+    "We need the смета. [S1]",
+    "New проект",
+    "en",
+  )!;
+  expect(plan.apply('{"w0":"project","w1":"estimate"}')).toEqual({
+    title: "New project",
+    note: "We need the estimate. [S1]",
+  });
+  expect(plan.apply('{"w0":"bad\\nheading","w1":"[link](url)"}')).toEqual({
+    title: "New проект",
+    note: "We need the смета. [S1]",
+  });
 });

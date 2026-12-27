@@ -274,6 +274,10 @@ export does not create a card or send files to anyone.
   short topic bullets and any open questions. The shared template is tuned
   for Qwen and targets 300–400 words for long meetings. Short voice memos
   can stay a single sentence. Interviews keep the speaker’s ideas and examples.
+  Auto uses the speech to choose the language of the title, headings and text.
+  Written notes in another language do not override that choice. When Auto
+  detects stray words, it can ask the same model to translate just those
+  fragments with a little context.
   Choose **Detailed** for more context or **Actions** for a checklist.
   Click a time in the note to read
   the corresponding transcript excerpt. Use **Settings → Prompts** to edit

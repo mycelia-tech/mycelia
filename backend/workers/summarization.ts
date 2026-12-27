@@ -8,6 +8,8 @@ import {
   formatRecordingTranscript,
   linkRecordingSources,
 } from "@/lib/jobs/recording-notes.ts";
+import { planRecordingTranslation } from "@/lib/jobs/recording-translation.ts";
+import { localizeAutoHeadings } from "@/lib/jobs/recording-language.ts";
 import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
 import { zDateOrString, zObjectId } from "@myceliasdk/zod-json-schema.ts";
@@ -769,19 +771,15 @@ async function summarizeConversationRange(
     };
   }
 
-  const { system: systemPrompt, user: promptText, cited } = buildRecordingInput(
-    jobData.prompt || AUTO_NOTES.text,
-    utterances,
-    jobData.recordingNotes,
-  );
-
-  // A new conversation also needs a title. It is produced in the SAME call
-  // as the summary (structured {summary, title} response) — a separate title
-  // call would re-send tokens and re-run the failover chain for no benefit.
+  // Ask for a new conversation title in the same language and completion.
   const wantsTitle = !existingObjectId;
-  const combinedSystemPrompt = wantsTitle
-    ? `${systemPrompt}\n\nReturn JSON with exactly two fields: "summary" (the note as described above) and "title" (a specific 2–7 word title in the note's language, no formatting or source IDs).`
-    : systemPrompt;
+  const { system: combinedSystemPrompt, user: promptText, cited, language } =
+    buildRecordingInput(
+      jobData.prompt || AUTO_NOTES.text,
+      utterances,
+      jobData.recordingNotes,
+      wantsTitle,
+    );
   const responseFormat = wantsTitle
     ? buildJsonSchemaResponseFormat(
       "summary_with_title",
@@ -831,7 +829,42 @@ async function summarizeConversationRange(
     maxTokens: jobData.maxTokens,
   });
   const combined = wantsTitle ? parseSummaryTitleResponse(rawContent) : null;
-  const note = combined?.summary ?? rawContent;
+  let note = localizeAutoHeadings(combined?.summary ?? rawContent, language);
+  let noteTitle = combined?.title ?? "";
+  const plan = planRecordingTranslation(note, noteTitle, language);
+  const route = completion.mycelia_routing;
+  let translation;
+  // A language edit must never send an excerpt to another route. If the
+  // provider cannot perform it, keep the complete original note.
+  if (plan && route?.providerProfileId && route.resolvedModel) {
+    try {
+      const maxTokens = Math.min(512, jobData.maxTokens);
+      translation = await callResource<any, any>("llm", {
+        action: "completions",
+        category: "summarization",
+        model: route.resolvedModel,
+        provider_profile_id: route.providerProfileId,
+        fallbackModel: "",
+        reasoning: "off",
+        max_tokens: maxTokens,
+        messages: plan.messages,
+        response_format: buildJsonSchemaResponseFormat(
+          "translate_note_fragments",
+          plan.schema,
+        ),
+      }, { jwt, myceliaUrl });
+      const translated = getChatCompletionText(translation, {
+        requestedModel: route.resolvedModel,
+        purpose: "recording language",
+        maxTokens,
+      });
+      ({ note, title: noteTitle } = plan.apply(translated));
+    } catch {
+      console.warn(
+        `[summarization] Job ${job.id}: could not translate stray words, keeping original note`,
+      );
+    }
+  }
   const summary = cited ? linkRecordingSources(note, utterances, start) : note;
   if (!summary) throw new Error("LLM_EMPTY_RESPONSE: no summary text");
   console.log(
@@ -846,6 +879,18 @@ async function summarizeConversationRange(
     jobId,
     sourceRefs,
   );
+  const translationInference = translation
+    ? getInferenceProvenance(translation, route.resolvedModel)
+    : undefined;
+  if (summaryEntry.usage && translation?.usage) {
+    const usage = summaryEntry.usage;
+    usage.promptTokens += translation.usage.prompt_tokens ?? 0;
+    usage.completionTokens += translation.usage.completion_tokens ?? 0;
+    usage.totalTokens += translation.usage.total_tokens ?? 0;
+    if (translation.response_cost != null) {
+      usage.cost = (usage.cost ?? 0) + translation.response_cost;
+    }
+  }
 
   if (existingObjectId) {
     const updateResult = await updateObjectSummaries(
@@ -872,6 +917,7 @@ async function summarizeConversationRange(
       description: summary,
       sourceRefs,
       inference: summaryEntry.provenance,
+      ...(translationInference ? { translationInference } : {}),
     };
   }
 
@@ -879,7 +925,7 @@ async function summarizeConversationRange(
   // contract falls back to a locally derived title.
   const stripSources = (text: string) =>
     cited ? text.replace(/\[S\d+\]/gi, "").trim() : text;
-  const title = stripSources(combined?.title ?? "") ||
+  const title = stripSources(noteTitle) ||
     deriveTitleFromPrompt(stripSources(note));
   (summaryEntry as any).titleProvenance = {
     ...summaryEntry.provenance,
@@ -914,6 +960,7 @@ async function summarizeConversationRange(
     description: summary,
     sourceRefs,
     inference: summaryEntry.provenance,
+    ...(translationInference ? { translationInference } : {}),
   };
 }
 
@@ -1255,6 +1302,9 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
             title: result.title,
             sourceRefs: result.sourceRefs as SummarySourceRefs | undefined,
           });
+        }
+        if (result.translationInference) {
+          inferenceRuns.push(result.translationInference as InferenceProvenance);
         }
         if (result.inference) {
           inferenceRuns.push(result.inference as InferenceProvenance);

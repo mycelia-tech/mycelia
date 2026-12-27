@@ -1,3 +1,5 @@
+import { getReasoningTokens } from "./reasoning-usage.ts";
+
 export const LLM_INVALID_RESPONSE_CODE = "LLM_INVALID_RESPONSE";
 export const LLM_EMPTY_RESPONSE_CODE = "LLM_EMPTY_RESPONSE";
 export const LLM_TRUNCATED_RESPONSE_CODE = "LLM_TRUNCATED_RESPONSE";
@@ -116,12 +118,27 @@ export function assertCompletionNotTruncated(
     ? usage.completion_tokens
     : undefined;
 
+  // Some local servers expose a reasoning field but no token breakdown.
+  // Never put its contents into a job error or log.
+  const message = firstChoice.message as Record<string, unknown> | undefined;
+  const noAnswer = message?.content == null ||
+    (typeof message.content === "string" && !message.content.trim());
+  const reasoningOnly = noAnswer && (
+    (getReasoningTokens(usage) ?? 0) > 0 ||
+    [message?.reasoning_content, message?.reasoning].some((part) =>
+      typeof part === "string" && part.length > 0
+    )
+  );
+  const hint = reasoningOnly
+    ? 'The output budget ran out during reasoning before an answer was produced. Retry with reasoning set to "off".'
+    : "Retry once; if it repeats, reduce the input/window size. Increase maxTokens only when the expected output size justifies it.";
+
   throw new Error(
     `${LLM_TRUNCATED_RESPONSE_CODE}: finish_reason "length"${
       outputTokens != null ? ` after ${outputTokens} output tokens` : ""
     } (max_tokens=${context.maxTokens ?? "unset"}; ${
       getContextDescription(context)
-    }). Retry once; if it repeats, reduce the input/window size. Increase maxTokens only when the expected output size justifies it.`,
+    }). ${hint}`,
   );
 }
 

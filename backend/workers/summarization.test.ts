@@ -410,6 +410,8 @@ Deno.test("a new range gets a plain title and linked Markdown from one structure
     if (body.action === "completions") {
       calls++;
       expect(body.response_format.json_schema.name).toBe("summary_with_title");
+      expect(body.messages[0].content).toContain("Верни JSON");
+      expect(body.messages[0].content).not.toContain("Return JSON");
       return Promise.resolve(Response.json({
         model: "local",
         choices: [{
@@ -433,4 +435,129 @@ Deno.test("a new range gets a plain title and linked Markdown from one structure
   const result = await use({ id: "test", data } as unknown as Job<JobData>);
   expect(result.success).toBe(true);
   expect(calls).toBe(1);
+});
+
+Deno.test("Auto repairs leaked headings in a structured note before storing links and deriving metadata", async () => {
+  const start = new Date(1000);
+  const end = new Date(31000);
+  let calls = 0;
+  using _fetch = stub(globalThis, "fetch", (_request, init) => {
+    const body = EJSON.parse(String(init?.body));
+    if (body.action === "find") {
+      return Promise.resolve(
+        Response.json([{
+          start,
+          end,
+          text: "The road is closed. I will notify Sam. Can we take the train?",
+        }]),
+      );
+    }
+    if (body.action === "completions") {
+      calls++;
+      expect(body.messages[0].content).not.toMatch(/\p{Script=Cyrillic}/u);
+      expect(body.reasoning).toBe("off");
+      expect(body.max_tokens).toBe(8192);
+      return Promise.resolve(Response.json({
+        model: "local",
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              title: "Road closure",
+              summary:
+                "Road closed. [S1]\n\n## Задачи\n\n- [ ] Notify Sam. [S1]\n\n## Открытые вопросы\n\n- Can we take the train? [S1]",
+            }),
+          },
+        }],
+      }));
+    }
+    expect(body.action).toBe("create");
+    expect(body.object.name).toBe("Road closure");
+    const note = body.object.summaries[0].text;
+    expect(note).not.toMatch(/\p{Script=Cyrillic}/u);
+    expect(note).toContain("## Action items\n\n- [ ] Notify Sam.");
+    expect(note).toContain(
+      "## Open questions\n\n- Can we take the train? [00:00](/transcript?start=1000&end=31000)",
+    );
+    return Promise.resolve(Response.json({ insertedId: "new" }));
+  });
+  const data = schema.parse({
+    type: "summarization",
+    start,
+    end,
+    recordingNotes: "Пиши по-русски",
+  });
+  const result = await use({ id: "test", data } as unknown as Job<JobData>);
+  expect(result.success).toBe(true);
+  expect(calls).toBe(1);
+});
+
+Deno.test("an isolated language edit reuses the route and counts usage without replaying speech", async () => {
+  const start = new Date(1000);
+  const end = new Date(31000);
+  for (const fail of [false, true]) {
+    let calls = 0;
+    const routing = {
+      providerProfileId: "chosen",
+      resolvedModel: "local",
+      reasoning: "off",
+    };
+    using _fetch = stub(globalThis, "fetch", (_request, init) => {
+      const body = EJSON.parse(String(init?.body));
+      const reply = (data: unknown) => Promise.resolve(Response.json(data));
+      if (body.action === "find") {
+        return reply([{
+          start,
+          end,
+          text: "Сегодня мы утвердили смету. Только для расшифровки.",
+        }]);
+      }
+      if (body.action === "completions") {
+        calls++;
+        const first = calls === 1;
+        if (!first) {
+          expect(body.provider_profile_id).toBe("chosen");
+          expect(body.model).toBe("local");
+          expect(body.fallbackModel).toBe("");
+          expect(body.reasoning).toBe("off");
+          expect(body.messages[1].content).not.toContain(
+            "Только для расшифровки",
+          );
+          expect(body.messages[1].content).toContain("budget");
+        }
+        return reply({
+          model: "local",
+          mycelia_routing: routing,
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          response_cost: 0.5,
+          choices: [{
+            finish_reason: !first && fail ? "length" : "stop",
+            message: {
+              content: first
+                ? JSON.stringify({
+                  title: "Смета",
+                  summary: "Утвердили budget. [S1]",
+                })
+                : '{"w0":"смету"}',
+            },
+          }],
+        });
+      }
+      expect(body.action).toBe("create");
+      const entry = body.object.summaries[0];
+      expect(entry.usage).toEqual({
+        promptTokens: 20,
+        completionTokens: 10,
+        totalTokens: 30,
+        cost: 1,
+      });
+      expect(entry.text).toContain(
+        fail ? "Утвердили budget." : "Утвердили смету.",
+      );
+      return reply({ insertedId: "new" });
+    });
+    const data = schema.parse({ type: "summarization", start, end });
+    const result = await use({ id: "test", data } as unknown as Job<JobData>);
+    expect(result.success).toBe(true);
+    expect(calls).toBe(2);
+  }
 });

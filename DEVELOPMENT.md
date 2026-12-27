@@ -1679,8 +1679,27 @@ recognize the installed text. The Qwen-tuned instructions are shared by
 models using Auto. Length, section order and evidence density are prompt
 guidance. The worker does not truncate the transcript or the returned note to
 meet a word target. Custom defaults and previous generations remain available.
-Each job snapshots its instructions at enqueue time. Add
-`{{transcript_sources}}` to a custom template to opt in to
+Each job snapshots the selected template at enqueue time. At generation time,
+`backend/app/lib/jobs/recording-language.ts` localizes the stock Auto V3
+instructions using speech alone, before adding timestamps, source IDs or notes.
+It estimates the 35% Russian threshold by word count and looks for common
+Russian or English words. Ambiguous input uses multilingual instructions
+without a fixed example. The worker normalizes the two reserved Markdown
+headings in Russian and English. If it finds stray words in the title or text,
+it can make one additional request to the same model and provider profile
+with fallback and reasoning disabled. The request contains up to 16 short
+fragments with nearby text from the generated note, and has an output limit
+of at most 512 tokens. Usage includes that call when reported. Only validated
+substitutions are applied. An unavailable or invalid translation leaves the
+original wording intact. Custom templates bypass these steps. The saved
+summary includes the rendered system prompt.
+
+Summarization defaults to reasoning off and an 8,192-token output limit.
+When enabled, reasoning can exhaust that budget before a final answer.
+A response truncated during reasoning is rejected with a hint to turn it
+off. The worker never saves a truncated summary.
+
+Add `{{transcript_sources}}` to a custom template to opt in to
 numbered speech and links. The worker maps source IDs to filtered utterance
 ranges. The displayed offset is relative to the start of the recording range.
 The link opens the current transcript for that interval. The model chooses
