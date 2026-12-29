@@ -6,6 +6,7 @@
 
 - Send long recordings to compatible GigaAM and Parakeet file servers as FLAC. The backend checks the selected model and advertised formats first. It keeps WAV for short clips, servers without FLAC support and conversions that save less than 10%. The source audio stays unchanged.
 - Run either of the optional [GigaAM](https://github.com/mycelia-tech/mycelia/blob/v2026.12.30-rc.1/gpu/gigaam/README.md) and [Parakeet](https://github.com/mycelia-tech/mycelia/blob/v2026.12.30-rc.1/gpu/parakeet/README.md) file services on a private GPU host. Both validate mono 16 kHz PCM16 audio and reject incomplete uploads.
+- Keep short replies when the GigaAM adapter confirms speech detection. Explicit model IDs must match the file profile, including for queued jobs.
 
 ### Recovery during network interruptions
 

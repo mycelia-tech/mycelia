@@ -1442,6 +1442,13 @@ files, savings below 10%, unsupported input and servers without this capability
 keep WAV. Sources, model selection and diarization are
 unchanged. Inspect `metadata.transport` and `/health` counters to verify use.
 
+When the configured or requested model is a file ASR model, an explicit
+model ID must match the profile. This applies to direct API requests and
+queued jobs. To change models, add a separate profile and leave the old
+one available while pinned jobs drain. A mismatch stops before upload.
+The GigaAM adapter reports its own speech detection so short replies
+survive the generic filter. Timestamp and artifact checks still apply.
+
 The parent process gives the worker an absolute batch deadline. The backend
 recalculates remaining time after local preparation. The remote deadline
 covers the probe, conversion, upload and response body. GigaAM allows up to

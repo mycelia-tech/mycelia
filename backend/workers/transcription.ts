@@ -104,6 +104,24 @@ export function buildTranscribedChunkQuery(sequence: any) {
   return { transcription_sequence_id: sequence._id };
 }
 
+// Only bypass the short-interjection heuristic when the selected adapter
+// confirms speech detection. Artifact and timestamp checks still apply.
+export function filterRecognizedSegments(
+  segments: Parameters<typeof filterSegments>[0],
+  duration: number,
+  metadata?: {
+    requestedModel?: string;
+    engine?: string;
+    vad?: string;
+    whisperVadFilter?: boolean;
+  },
+) {
+  const detected = metadata?.whisperVadFilter === true ||
+    (metadata?.requestedModel === "gigaam-v4-rnnt" &&
+      metadata.engine === "gigaam" && metadata.vad === "gigaam");
+  return filterSegments(segments, duration, detected);
+}
+
 // Keep the claim until the dependent chunk write succeeds. If it fails,
 // the normal error path can still release this sequence for recovery.
 export async function completeEmptySequence(
@@ -402,10 +420,10 @@ const capability: JobCapability = {
           sequenceId: seqId,
           rawSegmentCount: segments.length,
         });
-        const filteredSegments = filterSegments(
+        const filteredSegments = filterRecognizedSegments(
           segments,
           combinedWavDurationSeconds(combinedAudio),
-          (transcript as any).metadata?.whisperVadFilter === true,
+          (transcript as any).metadata,
         );
         log("INFO", `Segments filtered`, {
           sequenceId: seqId,

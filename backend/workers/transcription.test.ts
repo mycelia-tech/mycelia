@@ -6,6 +6,7 @@ import transcription, {
   buildTranscribedChunkQuery,
   buildTranscriptionSequenceClaimQuery,
   completeEmptySequence,
+  filterRecognizedSegments,
 } from "./transcription.ts";
 
 Deno.test("VAD-confirmed short replies survive postprocessing", () => {
@@ -176,4 +177,21 @@ Deno.test("empty sequences remain owned if marking chunks fails", async () => {
     return Promise.resolve({ matchedCount: 1 });
   }, owner, owner);
   expect(calls.slice(1)).toEqual(["audio_chunks", "transcription_sequences"]);
+});
+
+Deno.test("GigaAM speech detection preserves short replies but keeps artifact filters", () => {
+  const metadata = {
+    requestedModel: "gigaam-v4-rnnt",
+    engine: "gigaam",
+    vad: "gigaam",
+  };
+  const reply = { text: "Спасибо.", start: 1, end: 2 };
+  const noise = { ...reply, text: "..." };
+  expect(filterRecognizedSegments([reply, noise], 3, metadata)).toEqual([reply]);
+  expect(filterRecognizedSegments([reply], 3, { ...metadata, vad: "" }))
+    .toEqual([]);
+  expect(filterRecognizedSegments([reply], 3, { ...metadata, requestedModel: "other" }))
+    .toEqual([]);
+  expect(filterRecognizedSegments([reply], 3, { whisperVadFilter: true }))
+    .toEqual([reply]);
 });

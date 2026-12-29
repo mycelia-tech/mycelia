@@ -438,47 +438,12 @@ export class TranscriptionResource
 
           const responseText = uploaded?.text ?? await proxyResponse.text();
 
+          let jsonResponse;
           try {
-            const jsonResponse = JSON.parse(responseText);
-            if (fileRoute) {
-              checkReportedModel(
-                provider.model,
-                jsonResponse.model,
-                proxyResponse.headers.get("X-Whisper-Model"),
-              );
+            jsonResponse = JSON.parse(responseText);
+            if (!jsonResponse || typeof jsonResponse !== "object" || Array.isArray(jsonResponse)) {
+              throw new Error("Expected a transcription object");
             }
-            const reportedModel =
-              proxyResponse.headers.get("X-Whisper-Model") ||
-              input.model ||
-              provider.model ||
-              "unknown";
-            const vadFilterHeader = proxyResponse.headers.get(
-              "X-Whisper-VAD-Filter",
-            );
-            const whisperVadFilter = vadFilterHeader == null
-              ? undefined
-              : ["1", "true", "yes", "on"].includes(
-                vadFilterHeader.trim().toLowerCase(),
-              );
-            const responseMetadata = jsonResponse.metadata &&
-                typeof jsonResponse.metadata === "object"
-              ? jsonResponse.metadata
-              : {};
-            jsonResponse.metadata = {
-              ...responseMetadata,
-              model: reportedModel,
-              requestedModel: input.model || provider.model || "whisper",
-              reportedModel: proxyResponse.headers.get("X-Whisper-Model") ||
-                jsonResponse.model || undefined,
-              provider: "openai_compatible",
-              providerProfileId: provider.id,
-              providerProfileName: provider.name,
-              providerSource: provider.source,
-              providerBaseUrl: provider.baseUrl,
-              ...(whisperVadFilter === undefined ? {} : { whisperVadFilter }),
-            };
-            span.setStatus({ code: 1 });
-            return jsonResponse;
           } catch (parseError) {
             const errorMessage = parseError instanceof Error
               ? parseError.message
@@ -491,6 +456,45 @@ export class TranscriptionResource
               `Invalid JSON response from provider: ${errorMessage}`,
             );
           }
+          if (fileRoute) {
+            checkReportedModel(
+              provider.model,
+              jsonResponse.model,
+              proxyResponse.headers.get("X-Whisper-Model"),
+            );
+          }
+          const reportedModel =
+            proxyResponse.headers.get("X-Whisper-Model") ||
+            input.model ||
+            provider.model ||
+            "unknown";
+          const vadFilterHeader = proxyResponse.headers.get(
+            "X-Whisper-VAD-Filter",
+          );
+          const whisperVadFilter = vadFilterHeader == null
+            ? undefined
+            : ["1", "true", "yes", "on"].includes(
+              vadFilterHeader.trim().toLowerCase(),
+            );
+          const responseMetadata = jsonResponse.metadata &&
+              typeof jsonResponse.metadata === "object"
+            ? jsonResponse.metadata
+            : {};
+          jsonResponse.metadata = {
+            ...responseMetadata,
+            model: reportedModel,
+            requestedModel: input.model || provider.model || "whisper",
+            reportedModel: proxyResponse.headers.get("X-Whisper-Model") ||
+              jsonResponse.model || undefined,
+            provider: "openai_compatible",
+            providerProfileId: provider.id,
+            providerProfileName: provider.name,
+            providerSource: provider.source,
+            providerBaseUrl: provider.baseUrl,
+            ...(whisperVadFilter === undefined ? {} : { whisperVadFilter }),
+          };
+          span.setStatus({ code: 1 });
+          return jsonResponse;
         }
         default:
           span.setStatus({ code: 2, message: "Unknown action" });
