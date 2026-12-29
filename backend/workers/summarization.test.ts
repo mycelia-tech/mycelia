@@ -10,6 +10,7 @@ import capability, {
   getSummarizationRetryDelayMs,
   isTerminalSummarizationResponseError,
   parseSummaryTitleResponse,
+  recordingUsage,
   schema,
   selectSummaryUtterances,
   transcriptOnlyReason,
@@ -153,6 +154,7 @@ Deno.test("summary pending query includes due failures and stale claims", () => 
     claimStaleMs: 10 * 60 * 1000,
   }) as any;
 
+  expect(query["timeRanges.1"]).toEqual({ $exists: false });
   expect(query["summaries.0.date"]).toEqual({ $exists: false });
   expect(query.$and[0].$or[2]).toEqual({
     "_summarizationClaim.startedAt": {
@@ -388,6 +390,50 @@ Deno.test("regeneration appends a sourced version, keeping the selected model an
   await use({ id: "test", data } as unknown as Job<JobData>);
   expect(calls).toBe(1);
   expect(writes).toBe(1);
+});
+
+Deno.test("keep reported usage when only one call includes tokens or a price", () => {
+  const tokens = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
+  const known = {
+    promptTokens: 3,
+    completionTokens: 2,
+    totalTokens: 5,
+    partial: true,
+  };
+  expect(recordingUsage({}, { usage: tokens, response_cost: 0.25 }))
+    .toEqual({ ...known, cost: 0.25 });
+  expect(
+    recordingUsage({ usage: tokens, response_cost: 1 }, {
+      response_cost: 0.25,
+    }),
+  )
+    .toEqual({ ...known, cost: 1.25 });
+  expect(recordingUsage({}, {})).toBeUndefined();
+});
+
+Deno.test("reject disjoint clips or out-of-bounds speech before transcript access", async () => {
+  const id = "65b000000000000000000000";
+  const first = { start: new Date(1000), end: new Date(5000) };
+  const last = { start: new Date(9000), end: new Date(12000) };
+  let ranges = [first, last];
+  const actions: string[] = [];
+  using _fetch = stub(globalThis, "fetch", (_request, init) => {
+    const body = EJSON.parse(String(init?.body));
+    actions.push(body.action);
+    return Promise.resolve(Response.json({ _id: id, timeRanges: ranges }));
+  });
+  for (const times of [{}, first, { start: first.start, end: last.end }]) {
+    if ("end" in times && times.end === last.end) ranges = [first];
+    const data = schema.parse({
+      type: "summarization",
+      objectId: id,
+      recordingNotes: "One clip",
+      ...times,
+    });
+    await expect(use({ id: "test", data } as unknown as Job<JobData>)).rejects
+      .toThrow("Export meeting");
+  }
+  expect(actions).toEqual(["get", "get", "get"]);
 });
 
 Deno.test("written notes cannot bleed into a batch, including raw jobs from JSON manifests", async () => {

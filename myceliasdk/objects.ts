@@ -90,6 +90,7 @@ const zObjectBase = z.object({
       completionTokens: z.number(),
       totalTokens: z.number(),
       cost: z.number().optional(),
+      partial: z.boolean().optional(),
     }).optional(),
     jobId: z.string().optional(),
     sourceRefs: z.object({

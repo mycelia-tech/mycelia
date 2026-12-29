@@ -1689,7 +1689,8 @@ headings in Russian and English. If it finds stray words in the title or text,
 it can make one additional request to the same model and provider profile
 with fallback and reasoning disabled. The request contains up to 16 short
 fragments with nearby text from the generated note, and has an output limit
-of at most 512 tokens. Usage includes that call when reported. Only validated
+of at most 512 tokens. Usage adds reported token counts and costs
+independently and marks partial totals when data is missing. Only validated
 substitutions are applied. An unavailable or invalid translation leaves the
 original wording intact. Custom templates bypass these steps. The saved
 summary includes the rendered system prompt.
@@ -1701,7 +1702,8 @@ off. The worker never saves a truncated summary.
 
 Add `{{transcript_sources}}` to a custom template to opt in to
 numbered speech and links. The worker maps source IDs to filtered utterance
-ranges. The displayed offset is relative to the start of the recording range.
+ranges. It discards model-supplied transcript destinations before resolving
+citations. The displayed offset is relative to the start of the recording range.
 The link opens the current transcript for that interval. The model chooses
 which statements each line supports, so verify important claims against speech.
 
@@ -1709,6 +1711,8 @@ Optional `recordingNotes` are limited to 4,000 characters and one recording or
 range. Entering notes requests inference even on short clips. They are stored
 with the job and summary, separate from the system prompt. Batch jobs never
 inherit them. Manual regeneration appends a version and keeps previous stars.
+Jobs targeting an object require one clip. Explicit bounds must fit inside it.
+Batch processing skips multi-clip conversations. Use Export meeting for those.
 The page applies pending star changes to the latest history by job ID or
 legacy timestamp. MongoDB checks the version when writing the summaries
 array. A conflicting edit must refresh the object before saving again.

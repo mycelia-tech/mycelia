@@ -121,6 +121,8 @@ export function buildSummarizationPendingQuery({
   return {
     isConversation: true,
     "summaries.0.date": { $exists: false },
+    "timeRanges.0": { $exists: true },
+    "timeRanges.1": { $exists: false },
     $and: [{
       $or: [
         { _summarizationClaim: { $exists: false } },
@@ -220,34 +222,15 @@ function hasNoSummaries(obj: any): boolean {
 }
 
 function getConversationRange(obj: any): { start: Date; end: Date } | null {
-  const ranges = Array.isArray(obj?.timeRanges) ? obj.timeRanges : [];
-  const parsed = ranges
-    .map((range: any) => ({
-      start: new Date(range.start),
-      end: range.end ? new Date(range.end) : null,
-    }))
-    .filter((range: any) =>
-      !isNaN(range.start.getTime()) && range.end && !isNaN(range.end.getTime())
-    );
-
-  if (parsed.length === 0) {
-    if (ranges.length > 0) {
-      console.warn(
-        `[summarization] Object has ${ranges.length} time range(s) but none are valid`,
-      );
-    }
+  // Never turn disjoint clips into a range containing unrelated speech.
+  if (!Array.isArray(obj?.timeRanges) || obj.timeRanges.length !== 1) {
     return null;
   }
-
-  const start = parsed.reduce(
-    (min: Date, cur: any) => (cur.start < min ? cur.start : min),
-    parsed[0].start,
-  );
-  const end = parsed.reduce(
-    (max: Date, cur: any) => (cur.end > max ? cur.end : max),
-    parsed[0].end,
-  );
-  return { start, end };
+  const clip = obj.timeRanges[0];
+  if (clip?.start == null || clip.end == null) return null;
+  const start = new Date(clip.start);
+  const end = new Date(clip.end);
+  return start < end ? { start, end } : null;
 }
 
 async function loadTranscripts(
@@ -394,6 +377,35 @@ function createTranscriptSummaryEntry(
   };
 }
 
+type ReportedUsage = {
+  response_cost?: number | null;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+};
+
+// A provider may report the price and token counts independently. Add only
+// reported amounts, marking incomplete totals rather than inferring a price.
+export function recordingUsage(...responses: ReportedUsage[]) {
+  if (!responses.some((r) => r.usage || r.response_cost != null)) return;
+  const hasCost = responses.some((r) => r.response_cost != null);
+  const partial = responses.some((r) =>
+    r.usage?.prompt_tokens == null || r.usage.completion_tokens == null ||
+    r.usage.total_tokens == null || (hasCost && r.response_cost == null)
+  );
+  const sum = (read: (r: ReportedUsage) => number | undefined | null) =>
+    responses.reduce((total, r) => total + (read(r) ?? 0), 0);
+  return {
+    promptTokens: sum((r) => r.usage?.prompt_tokens),
+    completionTokens: sum((r) => r.usage?.completion_tokens),
+    totalTokens: sum((r) => r.usage?.total_tokens),
+    ...(hasCost ? { cost: sum((r) => r.response_cost) } : {}),
+    ...(partial ? { partial: true } : {}),
+  };
+}
+
 function createLLMSummaryEntry(
   summary: string,
   completion: any,
@@ -401,6 +413,7 @@ function createLLMSummaryEntry(
   jobData: SummarizationJobData,
   jobId: string,
   sourceRefs: SummarySourceRefs,
+  translation?: ReportedUsage,
 ) {
   const provenance = getInferenceProvenance(
     completion,
@@ -427,16 +440,12 @@ function createLLMSummaryEntry(
     prompt: systemPrompt,
     promptName: jobData.promptName ??
       (jobData.prompt === AUTO_NOTES.text ? AUTO_NOTES.name : undefined),
-    ...(jobData.recordingNotes ? { recordingNotes: jobData.recordingNotes } : {}),
-    usage: completion.usage
-      ? {
-        promptTokens: completion.usage.prompt_tokens,
-        completionTokens: completion.usage.completion_tokens,
-        totalTokens: completion.usage.total_tokens,
-        // litellm returns cost in response_cost (extracted from x-litellm-response-cost header)
-        cost: completion.response_cost,
-      }
-      : undefined,
+    ...(jobData.recordingNotes
+      ? { recordingNotes: jobData.recordingNotes }
+      : {}),
+    usage: translation
+      ? recordingUsage(completion, translation)
+      : recordingUsage(completion),
     jobId,
     sourceRefs,
   };
@@ -878,19 +887,11 @@ async function summarizeConversationRange(
     jobData,
     jobId,
     sourceRefs,
+    translation,
   );
   const translationInference = translation
     ? getInferenceProvenance(translation, route.resolvedModel)
     : undefined;
-  if (summaryEntry.usage && translation?.usage) {
-    const usage = summaryEntry.usage;
-    usage.promptTokens += translation.usage.prompt_tokens ?? 0;
-    usage.completionTokens += translation.usage.completion_tokens ?? 0;
-    usage.totalTokens += translation.usage.total_tokens ?? 0;
-    if (translation.response_cost != null) {
-      usage.cost = (usage.cost ?? 0) + translation.response_cost;
-    }
-  }
 
   if (existingObjectId) {
     const updateResult = await updateObjectSummaries(
@@ -986,82 +987,48 @@ async function resolveTargets(
 > {
   const { start: startStr, end: endStr, objectId: existingObjectId } = jobData;
 
-  if (startStr && endStr) {
-    let sourceContext: SummarySourceContext = {};
-    if (existingObjectId) {
-      const currentObject = await callResource<ObjectsRequest, ObjectsResponse>(
-        "objects",
-        { action: "get", id: existingObjectId.toString() },
-        { jwt, myceliaUrl },
-      );
-      if (!currentObject) {
-        return {
-          targets: [],
-          failure: {
-            success: false,
-            objectId: existingObjectId.toString(),
-            message: "Object not found",
-          },
-          mode: "manual",
-        };
-      }
-      sourceContext = getConversationSourceContext(currentObject);
-    }
-    return {
-      targets: [{
-        start: new Date(startStr),
-        end: new Date(endStr),
-        objectId: existingObjectId?.toString(),
-        sourceContext,
-      }],
-      mode: "manual",
-    };
+  const requested = startStr != null && endStr != null
+    ? { start: new Date(startStr), end: new Date(endStr) }
+    : undefined;
+  if (requested && !(requested.start < requested.end)) {
+    throw new Error("Select a valid recording range");
   }
 
   if (existingObjectId) {
+    const objectId = existingObjectId.toString();
     const currentObject = await callResource<ObjectsRequest, ObjectsResponse>(
       "objects",
-      {
-        action: "get",
-        id: existingObjectId.toString(),
-      },
+      { action: "get", id: objectId },
       { jwt, myceliaUrl },
     );
-
     if (!currentObject) {
       return {
         targets: [],
-        failure: {
-          success: false,
-          objectId: existingObjectId.toString(),
-          message: "Object not found",
-        },
+        failure: { success: false, objectId, message: "Object not found" },
         mode: "manual",
       };
     }
-
     const range = getConversationRange(currentObject);
-    if (!range) {
-      return {
-        targets: [],
-        failure: {
-          success: false,
-          objectId: existingObjectId.toString(),
-          message: "No valid time range for conversation",
-        },
-        mode: "manual",
-      };
+    if (
+      !range ||
+      (requested &&
+        (requested.start < range.start || requested.end > range.end))
+    ) {
+      throw new Error(
+        "Select a range inside a single recording. Use Export meeting for multiple clips.",
+      );
     }
-
     return {
       targets: [{
-        start: range.start,
-        end: range.end,
-        objectId: existingObjectId.toString(),
+        ...(requested ?? range),
+        objectId,
         sourceContext: getConversationSourceContext(currentObject),
       }],
       mode: "manual",
     };
+  }
+  if (requested) {
+    return { targets: [{ ...requested, sourceContext: {} }], mode: "manual" };
   }
 
   const BATCH_LIMIT = jobData.batchSize ?? 25;
@@ -1304,7 +1271,9 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
           });
         }
         if (result.translationInference) {
-          inferenceRuns.push(result.translationInference as InferenceProvenance);
+          inferenceRuns.push(
+            result.translationInference as InferenceProvenance,
+          );
         }
         if (result.inference) {
           inferenceRuns.push(result.inference as InferenceProvenance);
@@ -1481,6 +1450,7 @@ const capability: JobCapability = {
           event: "mongo.change",
           "data.document.isConversation": true,
           "data.document.summaries.0": { $exists: false },
+          "data.document.timeRanges.1": { $exists: false },
           $or: [
             { "data.operationType": "insert" },
             {

@@ -78,7 +78,15 @@ export function linkRecordingSources(
   start: Date,
 ) {
   // Some models group the IDs inside one pair of brackets.
-  const normalized = text.replace(
+  // A model-provided transcript URL is not evidence. Strip inline
+  // destinations and link definitions before resolving IDs locally.
+  const cleaned = text
+    .replace(/\]\(\s*<?(?:https?:\/\/[^/\s)]+)?\/transcript\?[^)]*\)/gi, "]")
+    .replace(
+      /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\n]*/gim,
+      "",
+    );
+  const normalized = cleaned.replace(
     /\[(S\d+(?:[ \t]*,[ \t]*S\d+)+)\](?:\([^()\n]*\))?/gi,
     (_, group: string) =>
       group.split(",").map((id) => "[" + id.trim() + "]").join(" "),

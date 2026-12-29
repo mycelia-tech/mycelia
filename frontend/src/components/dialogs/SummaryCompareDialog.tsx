@@ -118,11 +118,11 @@ function SummaryPanel({
             <span className="font-medium text-right">{getModelDisplay(summary)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">Tokens:</span>
+            <span className="text-muted-foreground">{summary.usage?.partial ? "Reported tokens (partial)" : "Tokens:"}</span>
             <span className="font-medium text-right">{formatTokens(summary.usage?.totalTokens)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">Cost:</span>
+            <span className="text-muted-foreground">{summary.usage?.partial ? "Reported cost (partial)" : "Cost:"}</span>
             <span className="font-medium text-right">{formatCost(summary.usage?.cost)}</span>
           </div>
           <div className="flex items-center gap-2">

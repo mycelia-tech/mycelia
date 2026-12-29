@@ -289,7 +289,8 @@ export does not create a card or send files to anyone.
   or what to focus on. These go to the selected model with the transcript
   and stay with that version. Review suggested tasks before acting on them.
 - For a conversation with multiple clips, use **Export meeting** to prepare
-  a new recap across the selection. The duration excludes gaps between clips.
+  a new recap across the selection. Automatic summaries skip multi-clip
+  conversations so that speech in gaps stays out of the prompt.
   A saved note used as a text recap omits the internal transcript links.
 - Summary comparison (side-by-side, star/favorite).
 - Conversation bounds follow the selected transcript segments. Summaries use the

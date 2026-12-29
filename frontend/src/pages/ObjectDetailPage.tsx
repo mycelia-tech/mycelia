@@ -1253,7 +1253,7 @@ const ObjectDetailPage = () => {
 
               {selectedSummary.usage && (
                 <div>
-                  <Label className="text-sm font-medium">Token Usage</Label>
+                  <Label className="text-sm font-medium">Token Usage{selectedSummary.usage.partial ? " (partial totals)" : ""}</Label>
                   <div className="mt-2 grid grid-cols-3 gap-3 text-sm">
                     <div className="p-2 bg-muted rounded">
                       <div className="text-xs text-muted-foreground">

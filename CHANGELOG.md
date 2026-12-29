@@ -6,14 +6,14 @@
 
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
 - Open a timestamp to check a point against the current transcript. The model chooses the supporting lines, so verify important decisions and deadlines before acting on them.
-- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. For conversations with several clips, use **Export meeting**. Text recaps omit internal transcript links from saved notes.
+- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. Automatic summaries skip conversations with several clips to keep speech in the gaps private. Use **Export meeting** for these conversations. Text recaps omit internal transcript links from saved notes.
 - **Copy Markdown** and **Download .md** include the title, selected summary and transcript links. The export omits the separate notes field and other versions. Check the generated text before sharing it. The links include your server address and require access to Mycelia.
 
 ### Language and model behavior
 
 - Auto uses speech to choose the language of the note and title. It corrects mismatched English and Russian task and question headings. Short recordings, mixed speech and languages that share an alphabet can still be misclassified.
 - Optional notes go to the configured model with the transcript, even for short clips, and are saved with the job and summary. The provider can be a cloud service. For stray words, Auto may send one additional request with short excerpts of the generated note to the same model and provider profile.
-- Summarization still defaults to reasoning off. If reasoning exhausts the output budget before the model answers, the error now suggests turning it off.
+- Incomplete token or cost totals are marked as partial. Summarization still defaults to reasoning off. If reasoning exhausts the output budget before the model answers, the error now suggests turning it off.
 
 ### Upgrade
 

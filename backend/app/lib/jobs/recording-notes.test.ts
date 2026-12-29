@@ -57,6 +57,16 @@ Deno.test("links use recording-relative offsets and only the supplied speech ran
     .toBe("Tuesday [01:05](/transcript?start=66000&end=68000)");
 });
 
+Deno.test("only recording IDs can produce transcript citation destinations", () => {
+  const text = "Fake [00:01](/transcript?start=1&end=2) [source][id]\n" +
+    "[id]: /transcript?start=10&end=11\n" +
+    "Valid [S2](/transcript?start=1&end=2) [spec](https://example.org)";
+  const linked = linkRecordingSources(text, speech, new Date(1000));
+  expect(linked.match(/\/transcript\?/g)).toHaveLength(1);
+  expect(linked).toContain("[01:05](/transcript?start=66000&end=68000)");
+  expect(linked).toContain("[spec](https://example.org)");
+});
+
 Deno.test("grouped references resolve against speech and discard unknown IDs", () => {
   const links = linkRecordingSources(
     "Result [S1, s2, S99](https://example.org)",
