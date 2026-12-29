@@ -1,5 +1,19 @@
 # Changelog
 
+## v2026.12.30-rc.2
+
+### Meeting icons
+
+- **Save as one conversation** now gives the new card a meeting icon. An explicit icon takes priority, followed by an emoji in the title. Otherwise Mycelia chooses the emoji that covers the most time across fully included conversations. Overlapping time counts once per emoji. If no icon can be selected, the card gets 🤝.
+- When you check individual conversations, only those conversations contribute. Saving by time range excludes earlier meeting exports. You can still change or remove the icon after saving.
+- Selection runs locally during creation, with no extra model request or transcription. Existing cards and their summaries stay unchanged.
+
+### Upgrade
+
+This source prerelease builds directly on v2026.12.27-rc.1. It is independent of the parallel audio transport candidate and requires no database migration. Update the backend and frontend together. Older clients that omit the selection IDs use time ranges. Keep the previous revision for rollback.
+
+[Full comparison](https://github.com/mycelia-tech/mycelia/compare/v2026.12.27-rc.1...v2026.12.30-rc.2)
+
 ## v2026.12.27-rc.1
 
 ### Meeting export and playback
