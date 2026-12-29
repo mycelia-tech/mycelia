@@ -186,6 +186,10 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
   const writer = child.stdin.getWriter();
   await writer.write(new TextEncoder().encode(EJSON.stringify({
     ...mergedJobData,
+    // Pass the parent cutoff via stdin only. A new attempt gets a new budget.
+    ...(jobType === "transcription"
+      ? { executionDeadline: Date.now() + jobTimeoutMs }
+      : {}),
     id: job.id,
   })));
   await writer.close();

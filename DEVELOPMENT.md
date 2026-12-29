@@ -1424,6 +1424,56 @@ deno run --frozen -A --deny-read=.env,../.env app/tests/run-backend-tests.ts \
 
 ## Inference Stack (GPU)
 
+[Optional GigaAM](gpu/gigaam/README.md) and [Parakeet](gpu/parakeet/README.md)
+accept completed recordings on a private network using existing speech-to-text
+profiles. Both run as separate Compose projects. Use the exact model IDs
+`gigaam-v4-rnnt`, `moondream/parakeet-ultra` or `nvidia/parakeet-tdt-0.6b-v3`.
+The model endpoint must list the selected ID. The sample Parakeet server
+accepts one request at a time. Some deployments also queue waiting clients.
+
+### File ASR over a constrained link
+
+For Photon and the GigaAM v4 RNN-T route, the backend checks the selected
+model via authenticated `GET /v1/models` with a five-second deadline. A server
+advertising `audio_formats: ["wav", "flac"]` can receive lossless FLAC for
+16 kHz mono PCM16 WAV files of about 90 seconds or more. Encoding uses the
+existing FFmpeg binary, one thread and a private temporary file. Smaller
+files, savings below 10%, unsupported input and servers without this capability
+keep WAV. Sources, comparison settings, model selection and diarization are
+unchanged. Inspect `metadata.transport` and `/health` counters to verify use.
+
+The parent process gives the worker an absolute batch deadline. The backend
+recalculates remaining time after local preparation. The remote deadline
+covers the probe, conversion, upload and response body. GigaAM allows up to
+300 seconds per request. Photon allows 540 seconds to accommodate up to
+180 seconds waiting for the GPU and 240 seconds for inference. The remaining
+batch budget takes precedence. The worker reserves 30 seconds before the
+batch deadline and allows the local HTTP call five of those seconds to return.
+Very large uploads over slow links can still exceed this budget.
+
+The transport performs at most one audio POST per invocation. A failed probe
+also follows the normal error cooldown to avoid repeated attempts during
+outages. A prefetched sequence still owned by the same job returns to ready.
+Previously completed work stays saved. During outages, let provider
+health checks gate new jobs. A blocked automatic enqueue rechecks after 60
+seconds. Error or stale processing sequences become eligible after 30 minutes.
+A targeted request can explicitly retry an error sooner. Targeted and automatic
+work use atomic claims. Recovery after a worker crash can still repeat a remote
+inference if its response was lost. Eligibility does not guarantee immediate
+scheduling. Check Jobs → Pipeline
+health & recovery before manual intervention. Avoid resending a timed-out
+POST because the GPU might have already completed it.
+
+The file servers time out after 90 seconds without another upload chunk,
+independently of GPU inference. See the [codec setup](gpu/gigaam/README.md#optional-lossless-transport).
+Run `deno test -A app/lib/transcription/file-transport.test.ts` in the backend
+and `uv run python -m unittest test_audio_transport` in `gpu/gigaam`. The
+decoder test needs the optional codec and Linux prlimit.
+For long Photon requests allow at least 570 seconds plus preparation time
+in the job settings. The default budget for a single item is shorter.
+
+### Local GPU inference
+
 For local GPU inference (Whisper, Ollama, Diarization):
 
 ```bash

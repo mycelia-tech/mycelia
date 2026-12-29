@@ -1,0 +1,50 @@
+name: mycelia-gigaam
+services:
+  asr:
+    image: ${ASR_IMAGE:?}
+    pull_policy: never
+    restart: unless-stopped
+    user: "${ASR_UID:?}:${ASR_GID:?}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: bridge
+    ports: ["${ASR_PRIVATE_IP:?}:8110:8110"]
+    working_dir: /service
+    entrypoint: ["${ASR_PYTHON:-python}", "-m", "uvicorn", "server:app",
+                 "--host", "0.0.0.0", "--port", "8110", "--no-access-log"]
+    tmpfs: ["/tmp:size=512m"]
+    volumes:
+      - ./server.py:/service/server.py:ro
+      - ./audio_transport.py:/service/audio_transport.py:ro
+      - ./flac-runtime:/opt/photon-flac:ro
+      - ./models.sha256:/service/models.sha256:ro
+      - ./upstream/gigaam:/service/gigaam:ro
+      - ./weights:/service/weights:ro
+      - ./api.key:/run/secrets/asr:ro
+    environment:
+      PYTHONPATH: /service
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      USER: asr
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: "2"
+      # Reduce cuDNN plan setup on previously unseen speech segment lengths.
+      TORCH_CUDNN_V8_API_DISABLED: "1"
+    healthcheck:
+      test: ["CMD", "${ASR_PYTHON:-python}", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8110/health',timeout=3)"]
+      interval: 20s
+      start_period: 40s
+      timeout: 5s
+      retries: 3
+    logging:
+      options: {max-size: "2m", max-file: "2"}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${ASR_GPU:?}"]
+              capabilities: [gpu]

@@ -1,5 +1,23 @@
 # Changelog
 
+## v2026.12.30-rc.1
+
+### Lossless audio uploads
+
+- Send long recordings to compatible GigaAM and Parakeet file servers as FLAC. The backend checks the selected model and advertised formats first. It keeps WAV for short clips, servers without FLAC support and conversions that save less than 10%. The source audio stays unchanged.
+- Run either of the optional [GigaAM](https://github.com/mycelia-tech/mycelia/blob/v2026.12.30-rc.1/gpu/gigaam/README.md) and [Parakeet](https://github.com/mycelia-tech/mycelia/blob/v2026.12.30-rc.1/gpu/parakeet/README.md) file services on a private GPU host. Both validate mono 16 kHz PCM16 audio and reject incomplete uploads.
+
+### Recovery during network interruptions
+
+- Apply the remaining batch time to the local request, upload and response. File servers stop waiting after 90 seconds without an upload chunk. This limit ends when the upload finishes.
+- Claim targeted and automatic transcription work atomically. A failed request releases the next prefetched item if the same job still owns it. The client makes one upload attempt per invocation. Normal recovery can process an item again if the server finished but its response was lost.
+
+### Upgrade
+
+No database migration or queue reset is required. Existing speech profiles stay in place. The three supported model IDs require an authenticated model list. Install the optional FLAC decoder on the file server to enable compression. Keep the previous route available until queued work has completed. See [transport requirements and timeout settings](https://github.com/mycelia-tech/mycelia/blob/v2026.12.30-rc.1/DEVELOPMENT.md#file-asr-over-a-constrained-link) before using a short batch deadline with a slow link.
+
+This prerelease includes source code. Model weights and deployment credentials are separate.
+
 ## v2026.12.27-rc.1
 
 ### Meeting export and playback

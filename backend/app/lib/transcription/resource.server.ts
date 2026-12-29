@@ -1,3 +1,4 @@
+import { remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
 import { z } from "zod";
 import { Buffer } from "node:buffer";
 import { Resource } from "@/lib/auth/resources.ts";
@@ -10,6 +11,7 @@ const transcriptionRequestSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("transcribe"),
     file: z.any(),
+    transportDeadline: z.number().int().nonnegative().optional(),
     fileName: z.string().optional(),
     fileType: z.string().optional(),
     language: z.string().optional(),
@@ -415,7 +417,15 @@ export class TranscriptionResource
           }
           formData.append("model", input.model || provider.model || "whisper");
 
-          const proxyResponse = await fetch(
+          const fileRoute = supportsFileTransport(provider.model);
+          const uploaded = fileRoute
+            ? await sendFileAudio(
+              provider,
+              formData,
+              remainingFileBudget(input.transportDeadline, provider.model),
+            )
+            : undefined;
+          const proxyResponse = uploaded?.response ?? await fetch(
             provider.baseUrl.replace(/\/$/, "") + "/v1/audio/transcriptions",
             {
               method: "POST",
@@ -432,7 +442,7 @@ export class TranscriptionResource
           });
 
           if (!proxyResponse.ok) {
-            const errorBody = await proxyResponse.text();
+            const errorBody = uploaded?.text ?? await proxyResponse.text();
             span.setStatus({
               code: 2,
               message: `API error: ${proxyResponse.status}`,
@@ -440,10 +450,13 @@ export class TranscriptionResource
             throw new Error(`Failed to transcribe: ${errorBody}`);
           }
 
-          const responseText = await proxyResponse.text();
+          const responseText = uploaded?.text ?? await proxyResponse.text();
 
           try {
             const jsonResponse = JSON.parse(responseText);
+            if (fileRoute && jsonResponse.model !== provider.model) {
+              throw new Error("Unexpected file ASR model");
+            }
             const reportedModel =
               proxyResponse.headers.get("X-Whisper-Model") ||
               input.model ||

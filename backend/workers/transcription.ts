@@ -1,3 +1,5 @@
+import { getJobTimeoutMs } from "@/lib/jobs/job-timeouts.ts";
+import { fileRequestLimit, supportsFileTransport } from "@/lib/transcription/file-transport.ts";
 import { z } from "zod";
 import { Binary, ObjectId } from "bson";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
@@ -147,6 +149,10 @@ const capability: JobCapability = {
       ? 1
       : 0,
   use: async (job) => {
+    const { executionDeadline } = job.data as { executionDeadline?: number };
+    const batchEnd = executionDeadline ??
+      Date.now() + getJobTimeoutMs("transcription", job.data);
+
     const { sequenceId, batchSize: requestedBatchSize } = job.data as z.infer<
       typeof schema
     >;
@@ -154,8 +160,27 @@ const capability: JobCapability = {
     const myceliaUrl = env.MYCELIA_URL as string;
     const mongo = (input: any) =>
       callResource("mongo", input, { jwt, myceliaUrl });
-    const transcriptionResource = (input: any) =>
-      callResource("transcription", input, { jwt, myceliaUrl });
+    const transcriptionResource = (input: any) => {
+      const model = input.model ?? "";
+      if (model && !supportsFileTransport(model)) {
+        return callResource("transcription", input, { jwt, myceliaUrl });
+      }
+      // Keep the local HTTP hop within the batch too. Leave five seconds
+      // after the remote cutoff for the backend to return its response.
+      const deadline = Math.min(
+        batchEnd - 30_000,
+        Date.now() + (model ? fileRequestLimit(model) : 540_000),
+      );
+      if (deadline <= Date.now()) throw new Error("No time left for file ASR");
+      return callResource("transcription", {
+        ...input,
+        transportDeadline: deadline,
+      }, {
+        jwt,
+        myceliaUrl,
+        signal: AbortSignal.timeout(Math.max(1, deadline + 5_000 - Date.now())),
+      });
+    };
     const providerProfileId = job.data.routingContext?.providerProfileId;
     const providerProfileName = job.data.routingContext?.providerProfileName;
     const providerModel = job.data.routingContext?.model;
@@ -224,7 +249,6 @@ const capability: JobCapability = {
       transcriptionResource: any,
       job: any,
       sequence: any,
-      skipStateUpdate = false,
       preparedAudio?: Promise<PreparedAudio>,
       onInferenceStarted?: () => void,
     ) => {
@@ -243,23 +267,6 @@ const capability: JobCapability = {
         sequenceStart: sequence.start?.toISOString?.() || sequence.start,
         chunkCount: sequence.chunk_count,
       });
-
-      // Mark sequence as processing (unless already done atomically)
-      if (!skipStateUpdate) {
-        await mongo({
-          action: "updateOne",
-          collection: "transcription_sequences",
-          query: { _id: sequence._id },
-          update: {
-            $set: {
-              state: "processing",
-              processedByJobId: job.id,
-              updatedAt: new Date(),
-            },
-            $unset: { error: "" },
-          },
-        });
-      }
 
       try {
         await updateProgress({
@@ -532,7 +539,11 @@ const capability: JobCapability = {
         await mongo({
           action: "updateOne",
           collection: "transcription_sequences",
-          query: { _id: sequence._id },
+          query: {
+            _id: sequence._id,
+            state: "processing",
+            processedByJobId: job.id,
+          },
           update: {
             $set: { state: "error", error: errorMsg, updatedAt: new Date() },
             $unset: { processedByJobId: "" },
@@ -543,16 +554,28 @@ const capability: JobCapability = {
       }
     };
 
-    // Wrapper that validates and updates state before processing
-    const processSequence = async (sequence: any) => {
-      // Accept "ready" sequences and "error" sequences (for retry)
-      const isProcessable = sequence &&
-        (sequence.state === "ready" || sequence.state === "error");
-      if (!isProcessable) {
-        log("WARN", `Sequence not processable`, {
-          sequenceId: sequence?._id?.toString(),
-          state: sequence?.state,
-        });
+    // Both targeted and automatic work must win the same atomic claim.
+    const claimSequence = async (id?: string) =>
+      await mongo({
+        action: "findOneAndUpdate",
+        collection: "transcription_sequences",
+        query: id
+          ? { _id: new ObjectId(id), state: { $in: ["ready", "error"] } }
+          : buildTranscriptionSequenceClaimQuery(),
+        update: {
+          $set: {
+            state: "processing",
+            processedByJobId: job.id,
+            updatedAt: new Date(),
+          },
+          $unset: { error: "" },
+        },
+        options: { sort: { start: -1 }, returnDocument: "before" },
+      }) as any;
+
+    if (sequenceId) {
+      const sequence = await claimSequence(sequenceId);
+      if (!sequence) {
         return {
           status: "skipped",
           reason: "Sequence not found or not in processable state",
@@ -563,44 +586,24 @@ const capability: JobCapability = {
         transcriptionResource,
         job,
         sequence,
-        false,
       );
-    };
-
-    if (sequenceId) {
-      log("INFO", `Processing specific sequence`, { sequenceId });
-      const sequence = await mongo({
-        action: "findOne",
-        collection: "transcription_sequences",
-        query: { _id: new ObjectId(sequenceId) },
-      }) as any;
-      if (!sequence) {
-        log("WARN", `Sequence not found`, { sequenceId });
-      }
-      return await processSequence(sequence);
     } else {
-      // Keep a small, bounded batch in one job. Only one request reaches
-      // Whisper at a time; batching removes queue turnover and overlaps the
-      // next sequence's CPU/IO preparation with the current GPU inference.
-      const claimSequence = async () =>
+      log("INFO", `Looking for ready sequences`, { batchSize });
+      const releasePrefetch = async (sequence: any) => {
         await mongo({
-          action: "findOneAndUpdate",
+          action: "updateOne",
           collection: "transcription_sequences",
           query: {
-            ...buildTranscriptionSequenceClaimQuery(),
+            _id: sequence._id,
+            state: "processing",
+            processedByJobId: job.id,
           },
           update: {
-            $set: {
-              state: "processing",
-              processedByJobId: job.id,
-              updatedAt: new Date(),
-            },
-            $unset: { error: "" },
+            $set: { state: "ready", updatedAt: new Date() },
+            $unset: { processedByJobId: "" },
           },
-          options: { sort: { start: -1 }, returnDocument: "before" },
-        }) as any;
-
-      log("INFO", `Looking for ready sequences`, { batchSize });
+        });
+      };
       let sequence = await claimSequence();
       let preparedAudio: Promise<PreparedAudio> | undefined;
       let processed = 0;
@@ -680,7 +683,6 @@ const capability: JobCapability = {
             transcriptionResource,
             job,
             sequence,
-            true,
             preparedAudio,
             prefetchNext,
           );
@@ -713,20 +715,19 @@ const capability: JobCapability = {
                 : String(prefetchError),
             });
           });
-          if (prefetchedSequence) {
-            await mongo({
-              action: "updateOne",
-              collection: "transcription_sequences",
-              query: { _id: prefetchedSequence._id, state: "processing" },
-              update: {
-                $set: { state: "ready", updatedAt: new Date() },
-                $unset: { processedByJobId: "" },
-              },
-            });
-          }
+          if (prefetchedSequence) await releasePrefetch(prefetchedSequence);
           throw error;
         }
 
+        // Defer the next request to a fresh batch if the previous call used
+        // its time. In particular, do not start Photon with a short FIFO budget.
+        const minimum = fileRequestLimit(providerModel ?? "") === 540_000
+          ? 450_000
+          : 15_000;
+        if (prefetchedSequence && batchEnd - Date.now() < minimum + 30_000) {
+          await releasePrefetch(prefetchedSequence);
+          break;
+        }
         sequence = prefetchedSequence;
         preparedAudio = prefetchedAudio;
       }

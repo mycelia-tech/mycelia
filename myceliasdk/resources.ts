@@ -4,12 +4,15 @@ import { EJSON } from "bson";
 export async function callResource<Input, Output>(code: string, input: Input, {
     jwt,
     myceliaUrl,
+    signal,
 }: {
     jwt: string;
     myceliaUrl: string;
+    signal?: AbortSignal;
 }): Promise<Output> {
     const response = await fetch(`${myceliaUrl}/api/resource/${code}`, {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${jwt}` },
         body: EJSON.stringify(EJSON.serialize(input)),
     });

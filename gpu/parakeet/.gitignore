@@ -1,0 +1,7 @@
+.env
+weights/
+*.wav
+*.log
+flac-runtime/
+*.flac
+__pycache__/

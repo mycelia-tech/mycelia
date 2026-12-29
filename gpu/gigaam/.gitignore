@@ -1,0 +1,9 @@
+.env
+api.key
+weights/
+upstream/
+*.wav
+*.log
+__pycache__/
+flac-runtime/
+*.flac

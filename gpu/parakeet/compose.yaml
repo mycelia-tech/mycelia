@@ -1,0 +1,38 @@
+services:
+  parakeet:
+    image: mycelia-photon:2.6.1
+    build: .
+    restart: unless-stopped
+    user: "${ASR_UID:?}:${ASR_GID:?}"
+    entrypoint: ["python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8109", "--no-access-log"]
+    working_dir: /service
+    network_mode: bridge
+    ports: ["${ASR_PRIVATE_IP:?}:8109:8109"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 512m
+    tmpfs: ["/tmp:size=1g"]
+    volumes:
+      - ./server.py:/service/server.py:ro
+      - ../gigaam/audio_transport.py:/service/audio_transport.py:ro
+      - ./flac-runtime:/opt/photon-flac:ro
+      - ./weights:/weights:ro
+    environment:
+      PHOTON_STT_KEY: ${PHOTON_STT_KEY:?}
+      HF_HOME: /weights
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PYTHONPATH: /service
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      USER: asr
+      OMP_NUM_THREADS: "2"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${ASR_GPU:?}"]
+              capabilities: [gpu]
