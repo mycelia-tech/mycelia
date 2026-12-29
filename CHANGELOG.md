@@ -10,7 +10,7 @@
 
 ### Upgrade
 
-This source prerelease builds directly on v2026.12.27-rc.1. It is independent of the parallel audio transport candidate and requires no database migration. Update the backend and frontend together. Older clients that omit the selection IDs use time ranges. Keep the previous revision for rollback.
+This source prerelease builds directly on v2026.12.27-rc.1. It does not include the audio transport changes from v2026.12.30-rc.1. Do not install rc.2 over that candidate if you need to keep those changes. No database migration is required. Update the backend and frontend together. Older clients that omit the selection IDs use time ranges. Keep the previous revision for rollback.
 
 [Full comparison](https://github.com/mycelia-tech/mycelia/compare/v2026.12.27-rc.1...v2026.12.30-rc.2)
 

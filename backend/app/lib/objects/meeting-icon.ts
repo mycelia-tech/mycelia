@@ -5,7 +5,8 @@ import {
   mergeRanges,
 } from "@myceliasdk/meeting.ts";
 import { normalizeEmoji } from "../extraction/shared.ts";
-import type { Auth } from "../auth/core.server.ts";
+import { type Auth, getServerAuth } from "../auth/core.server.ts";
+import { defaultResourceManager } from "../auth/resources.ts";
 import { getMongoResource } from "../mongo/core.server.ts";
 import type { ObjectsRequest } from "./resource.server.ts";
 
@@ -15,9 +16,31 @@ type Clip = {
   timeRanges?: { start: Date; end?: Date }[];
 };
 
-function usableEmoji(text: unknown) {
-  const emoji = normalizeEmoji(text);
-  return emoji === "🫥" ? undefined : emoji;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function firstTitleEmoji(text: unknown) {
+  if (typeof text !== "string") return;
+  // Text symbols like ™ can precede the actual emoji in a title.
+  for (const { segment } of graphemes.segment(text)) {
+    if (segment !== "🫥" && /^\p{RGI_Emoji}$/v.test(segment)) return segment;
+  }
+}
+
+async function meetingReader(caller: Auth) {
+  // Mongo policies, including deny and row filters, always take precedence.
+  // Never retry a failed read with elevated permissions.
+  if (
+    caller.policies.some((p) =>
+      defaultResourceManager.matchPolicy(p, ["db", "objects"], "read")
+    )
+  ) return getMongoResource(caller);
+
+  // An objects-only client can read through the same permission as objects.get.
+  await defaultResourceManager.ensureAllowed(caller, {
+    path: ["objects"],
+    actions: ["read"],
+  });
+  return getMongoResource(await getServerAuth());
 }
 
 // Only count complete conversations. A clipped conversation's icon might
@@ -25,8 +48,8 @@ function usableEmoji(text: unknown) {
 function dominantEmoji(clips: Clip[], selection: MeetingRange[]) {
   const coverage = new Map<string, MeetingRange[]>();
   for (const clip of clips) {
-    const emoji = usableEmoji(clip.icon?.text);
-    if (!emoji || !clip.timeRanges?.length) continue;
+    const emoji = normalizeEmoji(clip.icon?.text);
+    if (!emoji || emoji === "🫥" || !clip.timeRanges?.length) continue;
     const times = clip.timeRanges.map(({ start, end }) => ({
       start: +start,
       end: end ? +end : NaN,
@@ -68,7 +91,7 @@ export async function meetingEmojiOnCreate(
     )
   ) return;
 
-  const titleEmoji = usableEmoji(object.name);
+  const titleEmoji = firstTitleEmoji(object.name);
   if (titleEmoji) return titleEmoji;
   const fallback = "🤝";
   if (object.timeRanges.length > 200 || meetingSourceIds?.length === 0) {
@@ -81,7 +104,8 @@ export async function meetingEmojiOnCreate(
     })));
     // Explicit selection excludes unchecked conversations even at the same
     // time. For a time-only export, avoid recycling previous meeting cards.
-    const clips = await getMongoResource(caller)({
+    const read = await meetingReader(caller);
+    const clips = await read({
       action: "find",
       collection: "objects",
       query: {
@@ -93,7 +117,7 @@ export async function meetingEmojiOnCreate(
           }
           : {
             "summaries.model": { $ne: "meeting" },
-            "summaries.exportRanges": { $exists: false },
+            "summaries.exportRanges.0": { $exists: false },
             $or: selection.map(({ start, end }) => ({
               timeRanges: {
                 $elemMatch: {

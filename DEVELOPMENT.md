@@ -337,9 +337,11 @@ a summary marked by `model: "meeting"` or nonempty `exportRanges`. An explicit
 `icon` wins. Otherwise `app/lib/objects/meeting-icon.ts` picks an emoji before
 the initial insert and history write. Pass `meetingSourceIds` on the request
 for checked conversations. This temporary filter stays out of the saved card.
-Time-only saves exclude earlier exports. The lookup uses the caller's Mongo
-read permissions and counts overlapping time once per emoji. Ties favor the
-earliest clip. No background job revisits the icon.
+Time-only saves exclude earlier exports. Matching `db/objects` read policies
+apply to the lookup, including denials and row filters. Without a matching
+Mongo policy, the caller needs `objects:read` to use source icons. A failed
+lookup falls back to 🤝. Overlapping time counts once per emoji. Ties favor
+the earliest clip. No background job revisits the icon.
 
 An ordinary frontend `src/` edit uses HMR without a full restart. Editing
 `vite.config.ts` restarts Vite and can briefly return `502` until the next

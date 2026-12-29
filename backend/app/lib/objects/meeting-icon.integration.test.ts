@@ -41,6 +41,19 @@ Deno.test(
       await add("🫥", 0, 60),
       await add("plain text", 180, 240),
     ];
+    // A previous export covers both ranges and would beat every source clip.
+    await objects({
+      action: "create",
+      object: { ...meeting, icon: { text: "🎨" } },
+    });
+    await objects({
+      action: "create",
+      object: {
+        ...meeting,
+        summaries: [{ ...meeting.summaries[0], model: "other" }],
+        icon: { text: "🎬" },
+      },
+    });
     const created = await objects({ action: "create", object: meeting });
     const history = await objects({ action: "getHistory", id: created.id });
     expect(history).toHaveLength(1);
@@ -82,6 +95,9 @@ Deno.test(
     };
     expect(await icon({})).toEqual({ text: "🤝" });
     expect(await icon({ name: "Launch 🚀" })).toEqual({ text: "🚀" });
+    expect(await icon({ name: "Acme™ ↔ Beta" })).toEqual({ text: "🤝" });
+    expect(await icon({ name: "Acme™ 🫥 🚀" })).toEqual({ text: "🚀" });
+    expect(await icon({ name: "Trip 🇹🇭" })).toEqual({ text: "🇹🇭" });
     expect(await icon({ name: "Launch 🚀", icon: { text: "📌" } }))
       .toEqual({ text: "📌" });
     expect(await icon({ icon: { base64: "AAAA" } })).toEqual({
@@ -108,5 +124,64 @@ Deno.test(
     const created = await createOnly({ action: "create", object: meeting });
     expect((await objects({ action: "get", id: created.id })).icon)
       .toEqual({ text: "🤝" });
+  }),
+);
+
+Deno.test(
+  "objects readers can select meeting emojis without bypassing Mongo restrictions",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    const objects = getObjectsResource(admin);
+    const { insertedIds } = await db.collection("objects").insertMany([
+      {
+        isConversation: true,
+        timeRanges: [range(0, 60)],
+        icon: { text: "🎹" },
+        summaries: [{ model: "other", exportRanges: [] }],
+      },
+      {
+        isConversation: true,
+        timeRanges: [range(180, 200)],
+        icon: { text: "⚙" },
+      },
+    ]);
+    const reader = {
+      resource: "objects",
+      action: "*",
+      effect: "allow",
+    } as const;
+    const mongo = { resource: "db/objects", action: "read" };
+    const filtered = {
+      ...mongo,
+      effect: "modify",
+      middleware: { code: "filter", arg: { filter: { _id: insertedIds[1] } } },
+    } as const;
+    for (
+      const [policies, expected] of [
+        [[reader], "🎹"],
+        [[reader, filtered], "⚙"],
+        [[reader, { ...mongo, effect: "deny" }], "🤝"],
+      ] as const
+    ) {
+      const save = getObjectsResource(
+        new Auth({
+          principal: "limited",
+          policies: [...policies],
+        }),
+      );
+      for (
+        const meetingSourceIds of [
+          undefined,
+          Object.values(insertedIds).map(String),
+        ]
+      ) {
+        const result = await save({
+          action: "create",
+          object: meeting,
+          meetingSourceIds,
+        });
+        const card = await objects({ action: "get", id: result.id });
+        expect(card.icon).toEqual({ text: expected });
+      }
+    }
   }),
 );
