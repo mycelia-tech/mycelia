@@ -96,6 +96,42 @@ async function lossless(file: File, signal: AbortSignal): Promise<File> {
   }
 }
 
+export function listedModels(
+  parsed: { data?: unknown; models?: unknown },
+): string[] {
+  const entries: unknown[] = Array.isArray(parsed?.data)
+    ? parsed.data
+    : Array.isArray(parsed?.models)
+    ? parsed.models
+    : [];
+  const modelIds = entries.map((entry: unknown): string => {
+    if (typeof entry === "string") return entry;
+    if (!entry || typeof entry !== "object") return "";
+    const candidate = entry as Record<string, unknown>;
+    return [candidate.id, candidate.model, candidate.name].find(
+      (value): value is string => typeof value === "string",
+    ) || "";
+  }).map((model: string) => model.trim().replace(/^models\//, ""))
+    .filter(Boolean);
+  return [...new Set(modelIds)].sort();
+}
+
+// The authenticated model list pins the route. A successful OpenAI response
+// can omit the model entirely, but an explicit contradiction is an error.
+export function checkReportedModel(
+  expected: string,
+  model: unknown,
+  header: string | null,
+) {
+  for (const value of [model, header]) {
+    if (value == null || value === "") continue;
+    if (
+      typeof value !== "string" ||
+      value.trim().replace(/^models\//, "") !== expected
+    ) throw new Error("Unexpected file ASR model");
+  }
+}
+
 type FileRoute = { baseUrl: string; apiKey: string; model: string };
 
 export async function sendFileAudio(
@@ -119,8 +155,7 @@ export async function sendFileAudio(
   }
   const info = await check.json();
   if (
-    !Array.isArray(info?.data) ||
-    !info.data.some((m: { id?: string }) => m?.id === provider.model) ||
+    !listedModels(info).includes(provider.model) ||
     body.get("model") !== provider.model
   ) throw new Error("File ASR route mismatch");
   const file = body.get("file");

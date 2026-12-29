@@ -167,10 +167,11 @@ const capability: JobCapability = {
       }
       // Keep the local HTTP hop within the batch too. Leave five seconds
       // after the remote cutoff for the backend to return its response.
-      const deadline = Math.min(
-        batchEnd - 30_000,
-        Date.now() + (model ? fileRequestLimit(model) : 540_000),
-      );
+      // Only the backend knows which model an unpinned job will use.
+      // Pass it the file cutoff without imposing a Photon limit on Whisper.
+      const deadline = model
+        ? Math.min(batchEnd - 30_000, Date.now() + fileRequestLimit(model))
+        : batchEnd - 30_000;
       if (deadline <= Date.now()) throw new Error("No time left for file ASR");
       return callResource("transcription", {
         ...input,
@@ -178,7 +179,9 @@ const capability: JobCapability = {
       }, {
         jwt,
         myceliaUrl,
-        signal: AbortSignal.timeout(Math.max(1, deadline + 5_000 - Date.now())),
+        signal: AbortSignal.timeout(
+          Math.max(1, (model ? deadline + 5_000 : batchEnd) - Date.now()),
+        ),
       });
     };
     const providerProfileId = job.data.routingContext?.providerProfileId;
@@ -320,6 +323,21 @@ const capability: JobCapability = {
           model: providerModel,
         });
         const transcriptDuration = Date.now() - transcriptStart;
+        // An old request can finish after the stale claim has been reassigned.
+        // Renew atomically before any transcript or chunk writes, then guard
+        // the terminal state with the same owner.
+        const owner = {
+          _id: sequence._id,
+          state: "processing",
+          processedByJobId: job.id,
+        };
+        const renewed = await mongo({
+          action: "updateOne",
+          collection: "transcription_sequences",
+          query: owner,
+          update: { $set: { updatedAt: new Date() } },
+        });
+        if (renewed?.matchedCount !== 1) throw new Error("Lost sequence claim");
         log("INFO", `Transcription API returned`, {
           sequenceId: seqId,
           durationMs: transcriptDuration,
@@ -376,15 +394,18 @@ const capability: JobCapability = {
             sequenceStart: sequence.start?.toISOString?.() || sequence.start,
           });
           // No speech detected after filtering
-          await mongo({
+          const terminal = await mongo({
             action: "updateOne",
             collection: "transcription_sequences",
-            query: { _id: sequence._id },
+            query: owner,
             update: {
               $set: { state: "empty", updatedAt: new Date() },
               $unset: { processedByJobId: "", error: "" },
             },
           });
+          if (terminal?.matchedCount !== 1) {
+            throw new Error("Lost sequence claim");
+          }
 
           // Empty is a successful terminal STT outcome. Mark the chunks owned
           // by this sequence as processed so pipeline health and reconciliation
@@ -490,15 +511,18 @@ const capability: JobCapability = {
         });
 
         // 9. Mark sequence as completed
-        await mongo({
+        const terminal = await mongo({
           action: "updateOne",
           collection: "transcription_sequences",
-          query: { _id: sequence._id },
+          query: owner,
           update: {
             $set: { state: "completed", updatedAt: new Date() },
             $unset: { processedByJobId: "", error: "" },
           },
         });
+        if (terminal?.matchedCount !== 1) {
+          throw new Error("Lost sequence claim");
+        }
 
         log("INFO", `Sequence completed successfully`, {
           sequenceId: seqId,
@@ -639,6 +663,8 @@ const capability: JobCapability = {
             prefetchedSequence = await claimSequence();
             if (prefetchedSequence) {
               prefetchedAudio = prepareSequenceAudio(prefetchedSequence);
+              // Observe rejection even while progress storage is pending.
+              void prefetchedAudio.catch(() => undefined);
               log("INFO", `Prefetching next sequence while Whisper is busy`, {
                 sequenceId: prefetchedSequence._id?.toString(),
               });
@@ -670,11 +696,14 @@ const capability: JobCapability = {
                       : String(error),
                   },
                 })
-              );
+              ).catch(() => undefined); // progress is best effort
             } else {
               await updateProgress({ prefetch: { state: "no_more_work" } });
             }
           })();
+          // Observe immediately, retaining the original promise so the batch
+          // still propagates the failure after the current result is saved.
+          void prefetchPromise.catch(() => undefined);
         };
 
         try {

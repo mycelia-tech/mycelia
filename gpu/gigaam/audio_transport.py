@@ -106,9 +106,11 @@ def decode_file(source):
 class UploadDeadline:
     """Discard abandoned multipart uploads without timing out GPU inference."""
 
-    def __init__(self, app, timeout=90):
+    def __init__(self, app, timeout=90, max_bytes=MAX_FRAMES * 2 + 2 * 1048576):
         self.app = app
         self.timeout = timeout
+        self.max_bytes = max_bytes
+        self.active = 0
 
     async def __call__(self, scope, receive, send):
         if (
@@ -117,25 +119,42 @@ class UploadDeadline:
             or scope.get("path") != "/v1/audio/transcriptions"
         ):
             return await self.app(scope, receive, send)
-        finished = expired = False
+        # The two single-process adapters parse multipart before acquiring
+        # their inference lock. Bound concurrent spool files and count the
+        # entire body (including multipart overhead), even on chunked uploads.
+        if self.active >= 2:
+            await send({"type": "http.response.start", "status": 429, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        finished = False
+        failure = None
+        remaining = self.max_bytes
 
         async def read():
-            nonlocal finished, expired
-            if expired:
+            nonlocal finished, failure, remaining
+            if failure:
                 return {"type": "http.disconnect"}
             if finished:
                 return await receive()
             try:
                 message = await asyncio.wait_for(receive(), self.timeout)
             except asyncio.TimeoutError:
-                expired = True
+                failure = 408
+                return {"type": "http.disconnect"}
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                failure = 413
                 return {"type": "http.disconnect"}
             finished = not message.get("more_body", False)
             return message
 
         async def write(message):
-            if expired and message["type"] == "http.response.start":
-                message = {**message, "status": 408}
+            if failure and message["type"] == "http.response.start":
+                message = {**message, "status": failure}
             await send(message)
 
-        await self.app(scope, read, write)
+        self.active += 1
+        try:
+            await self.app(scope, read, write)
+        finally:
+            self.active -= 1

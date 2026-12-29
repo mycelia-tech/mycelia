@@ -1,4 +1,8 @@
-import { remainingFileBudget, sendFileAudio } from "./file-transport.ts";
+import {
+  checkReportedModel,
+  remainingFileBudget,
+  sendFileAudio,
+} from "./file-transport.ts";
 import { strict as assert } from "node:assert";
 const route = {
   model: "gigaam-v4-rnnt",
@@ -183,4 +187,37 @@ Deno.test("the final request cannot consume the batch cleanup reserve", () => {
     remainingFileBudget(deadline, "nvidia/parakeet-tdt-0.6b-v3", 180000),
     450000,
   );
+});
+
+Deno.test("file ASR accepts the same model list formats as settings", async () => {
+  const model = "nvidia/parakeet-tdt-0.6b-v3";
+  for (
+    const list of [
+      { data: [model] },
+      { models: ["models/" + model] },
+      { models: [{ model }] },
+      { data: [{ name: model }] },
+    ]
+  ) {
+    const form = new FormData();
+    form.set("model", model);
+    form.set("file", new File(["clip"], "a.wav"));
+    let posts = 0;
+    await sendFileAudio({ ...route, model }, form, 5000, (_, init) => {
+      if (init?.method === "POST") posts++;
+      return Promise.resolve(
+        Response.json(init?.method === "POST" ? {} : list),
+      );
+    });
+    assert.equal(posts, 1);
+  }
+});
+
+Deno.test("file ASR accepts omitted model metadata but rejects conflicting IDs", () => {
+  const id = route.model;
+  checkReportedModel(id, undefined, null);
+  checkReportedModel(id, undefined, id);
+  checkReportedModel(id, "models/" + id, id);
+  assert.throws(() => checkReportedModel(id, "other", id));
+  assert.throws(() => checkReportedModel(id, id, "other"));
 });

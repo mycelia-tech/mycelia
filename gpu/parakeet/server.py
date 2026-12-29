@@ -58,7 +58,8 @@ class Runtime:
             if time.monotonic() >= self.deadline:
                 self.stop()
 
-    def run(self, model, pcm):
+    def run(self, model, pcm, timeout=240):
+        cutoff = time.monotonic() + timeout
         if model != self.model or not self.child.is_alive():
             self.stop()
             free = subprocess.check_output(["nvidia-smi", "--query-gpu=memory.free",
@@ -66,19 +67,35 @@ class Runtime:
             if int(free) < 6200:
                 raise HTTPException(503, "GPU busy")
             ctx = mp.get_context("spawn")
-            self.conn, other = ctx.Pipe()
-            self.child = ctx.Process(target=decode, args=(model, other), daemon=True)
-            self.child.start()
-            other.close()
-            self.model = model
+            conn, other = ctx.Pipe()
+            child = ctx.Process(target=decode, args=(model, other), daemon=True)
+            try:
+                child.start()
+            except Exception:
+                conn.close()
+                raise
+            finally:
+                other.close()
+            self.conn, self.child, self.model = conn, child, model
         if self.timer:
             self.timer.cancel()
+        # Cold model loading happens in the child. If it never reads the
+        # first PCM buffer, even send_bytes can block. Killing that specific
+        # process closes the far end during either a send or a partial reply.
+        child = self.child
+        watchdog = threading.Timer(max(0, cutoff - time.monotonic()), child.kill)
+        watchdog.daemon = True
+        watchdog.start()
         try:
-            self.conn.send_bytes(pcm)
-            if not self.conn.poll(240):
+            try:
+                self.conn.send_bytes(pcm)
+                result = self.conn.recv()
+            finally:
+                watchdog.cancel()
+                watchdog.join()
+            if time.monotonic() >= cutoff:
                 raise TimeoutError
-            result = self.conn.recv()
-        except (TimeoutError, EOFError, OSError):
+        except (EOFError, OSError):
             self.stop()
             raise HTTPException(503, "Photon worker unavailable") from None
         self.deadline = time.monotonic() + 120
@@ -135,7 +152,8 @@ def transcribe(file: UploadFile, model: str = Form(...)):
             raise HTTPException(502, "Missing timestamps")
         for segment in segments:
             for item in [segment, *segment.get("words", [])]:
-                if not 0 <= item["start"] <= item["end"] <= duration + 0.5:
+                if (not 0 <= item["start"] <= item["end"] <= duration + 0.5
+                        or item["start"] > duration):
                     raise HTTPException(502, "Invalid timestamps")
                 item["end"] = min(item["end"], duration)
         completed_audio[transport] += 1

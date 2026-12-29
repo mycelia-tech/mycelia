@@ -1439,14 +1439,17 @@ advertising `audio_formats: ["wav", "flac"]` can receive lossless FLAC for
 16 kHz mono PCM16 WAV files of about 90 seconds or more. Encoding uses the
 existing FFmpeg binary, one thread and a private temporary file. Smaller
 files, savings below 10%, unsupported input and servers without this capability
-keep WAV. Sources, comparison settings, model selection and diarization are
+keep WAV. Sources, model selection and diarization are
 unchanged. Inspect `metadata.transport` and `/health` counters to verify use.
 
 The parent process gives the worker an absolute batch deadline. The backend
 recalculates remaining time after local preparation. The remote deadline
 covers the probe, conversion, upload and response body. GigaAM allows up to
 300 seconds per request. Photon allows 540 seconds to accommodate up to
-180 seconds waiting for the GPU and 240 seconds for inference. The remaining
+180 seconds waiting for a shared GPU and 240 seconds for inference. The
+included single-slot Photon service returns HTTP 429 when busy. Both file
+services bound each multipart body to one hour of PCM plus 2 MiB and allow
+at most two in-flight uploads including inference. The remaining
 batch budget takes precedence. The worker reserves 30 seconds before the
 batch deadline and allows the local HTTP call five of those seconds to return.
 Very large uploads over slow links can still exceed this budget.

@@ -92,3 +92,28 @@ class TestTimeout(unittest.IsolatedAsyncioTestCase):
             send,
         )
         return responses[0]["status"]
+
+    async def test_chunked_limit_before_parsing(self):
+        scope = {"type": "http", "method": "POST", "path": "/v1/audio/transcriptions"}
+        responses = []
+
+        async def app(scope, receive, send):
+            while True:
+                msg = await receive()
+                if not msg.get("more_body"):
+                    break
+            await send({"type": "http.response.start", "status": 400 if msg["type"] == "http.disconnect" else 200})
+
+        async def receive():
+            return next(chunks)
+
+        async def send(msg):
+            responses.append(msg)
+
+        handler = UploadDeadline(app, max_bytes=5)
+        for last, status in [(b"34", 200), (b"345", 413)]:
+            chunks = iter([{"type": "http.request", "body": b"012", "more_body": True},
+                           {"type": "http.request", "body": last}])
+            await handler(scope, receive, send)
+            self.assertEqual(responses[-1]["status"], status)
+            self.assertEqual(handler.active, 0)

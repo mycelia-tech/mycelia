@@ -95,7 +95,7 @@ def timed_segments(result, duration):
         text = s.text.strip()
         if not text:
             continue
-        if not 0 <= s.start < s.end <= duration + 0.001:
+        if not 0 <= s.start < s.end <= duration + 0.001 or s.start >= duration:
             raise HTTPException(502, "Invalid segment times")
         end = min(s.end, duration)
         words = []

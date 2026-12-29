@@ -176,6 +176,8 @@ const groups: Record<string, { cwd?: string; command: string[] }[]> = {
         "-q",
         "-p",
         "no:cacheprovider",
+        "gpu/gigaam/test_audio_transport.py",
+        "gpu/parakeet/test_runtime.py",
         "gpu/proxy/tests/test_live_api.py",
         "gpu/livekit/tests/test_livekit_diagnostics.py",
         "gpu/scripts/tests/test_verifier.py",

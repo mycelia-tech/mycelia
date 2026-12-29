@@ -1,9 +1,11 @@
 # File transcription with Photon
 
-Mycelia runs one isolated NVIDIA worker for file comparisons. It verifies the
+Mycelia runs one isolated NVIDIA worker for file transcription. It verifies the
 local model cache, admits a cold start with at least 6200 MiB free, processes one
-request at a time and releases the child after 120 idle seconds. A busy response
-leaves saved parts resumable. The service supports mono PCM16 16 kHz WAV and optional FLAC up to
+request at a time and releases the child after 120 idle seconds. A busy worker returns
+HTTP 429. Mycelia keeps completed results and ends the batch. Automatic
+recovery can reclaim the failed item after 30 minutes. The service
+supports mono PCM16 16 kHz WAV and optional FLAC up to
 one hour per request. Use a private encrypted network for the HTTP listener.
 
 Compose mounts the common decoder from `../gigaam/audio_transport.py`.

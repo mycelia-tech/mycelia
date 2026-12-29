@@ -1,4 +1,4 @@
-import { remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
+import { checkReportedModel, listedModels, remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
 import { z } from "zod";
 import { Buffer } from "node:buffer";
 import { Resource } from "@/lib/auth/resources.ts";
@@ -55,24 +55,9 @@ export type ResolvedTranscriptionProvider = {
     | "inference_config";
 };
 
-function listedModels(body: string): string[] {
+function parseModelList(body: string) {
   try {
-    const parsed = JSON.parse(body);
-    const entries: unknown[] = Array.isArray(parsed?.data)
-      ? parsed.data
-      : Array.isArray(parsed?.models)
-      ? parsed.models
-      : [];
-    const modelIds = entries.map((entry: unknown): string => {
-      if (typeof entry === "string") return entry;
-      if (!entry || typeof entry !== "object") return "";
-      const candidate = entry as Record<string, unknown>;
-      return [candidate.id, candidate.model, candidate.name].find(
-        (value): value is string => typeof value === "string",
-      ) || "";
-    }).map((model: string) => model.trim().replace(/^models\//, ""))
-      .filter(Boolean);
-    return [...new Set(modelIds)].sort();
+    return listedModels(JSON.parse(body));
   } catch {
     return [];
   }
@@ -296,7 +281,7 @@ export class TranscriptionResource
             signal: AbortSignal.timeout(5_000),
           });
           const body = await response.text();
-          let models = response.ok ? listedModels(body) : [];
+          let models = response.ok ? parseModelList(body) : [];
           let reportedModel = response.ok ? reportedSttModel(body) : undefined;
 
           let usedHealthFallback = false;
@@ -454,8 +439,12 @@ export class TranscriptionResource
 
           try {
             const jsonResponse = JSON.parse(responseText);
-            if (fileRoute && jsonResponse.model !== provider.model) {
-              throw new Error("Unexpected file ASR model");
+            if (fileRoute) {
+              checkReportedModel(
+                provider.model,
+                jsonResponse.model,
+                proxyResponse.headers.get("X-Whisper-Model"),
+              );
             }
             const reportedModel =
               proxyResponse.headers.get("X-Whisper-Model") ||
