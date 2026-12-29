@@ -302,7 +302,8 @@ export does not create a card or send files to anyone.
   distinct conversations. Choose a target model and click **Rerun summaries**;
   this single action follows the full filter, independently of how many cards
   are displayed. Clear Last X to include the whole period. New versions are
-  appended; existing target-model versions and queued jobs are skipped. Keep
+  appended for single clips. Multi-clip conversations, existing target-model
+  versions and queued jobs are skipped. Keep
   the page open until queueing completes.
 - Autosave with per-field throttling and version history.
 - Full-text search, category filtering, and relationship graph.

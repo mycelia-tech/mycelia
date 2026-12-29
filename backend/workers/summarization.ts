@@ -7,6 +7,7 @@ import {
   buildRecordingInput,
   formatRecordingTranscript,
   linkRecordingSources,
+  stripRecordingSources,
 } from "@/lib/jobs/recording-notes.ts";
 import { planRecordingTranslation } from "@/lib/jobs/recording-translation.ts";
 import { localizeAutoHeadings } from "@/lib/jobs/recording-language.ts";
@@ -451,47 +452,64 @@ function createLLMSummaryEntry(
   };
 }
 
+class RecordingChanged extends Error {
+  constructor() {
+    super("Recording range changed. Select the current clip and try again.");
+  }
+}
+
+function checkCoverage(object: unknown, start: Date, end: Date) {
+  const clip = getConversationRange(object);
+  if (!clip || start < clip.start || end > clip.end) {
+    throw new RecordingChanged();
+  }
+}
+
 async function updateObjectSummaries(
   existingObjectId: string,
-  summaryEntry: any,
+  summaryEntry: { sourceRefs: SummarySourceRefs; jobId: string },
   allowExisting: boolean,
   jwt: string,
   myceliaUrl: string,
 ): Promise<{ objectId: string; title: string; skipped: boolean }> {
-  const currentObject = await callResource<ObjectsRequest, ObjectsResponse>(
-    "objects",
-    {
-      action: "get",
-      id: existingObjectId.toString(),
-    },
-    { jwt, myceliaUrl },
-  );
-
-  if (!currentObject) {
-    throw new Error(`Object ${existingObjectId} not found`);
+  const objectId = existingObjectId.toString();
+  const { coverageStart, coverageEnd } = summaryEntry.sourceRefs;
+  // A star edit may win the optimistic write. Re-read the history once and
+  // reuse the same result. Never retry generation or overwrite newer versions.
+  for (let attempt = 0;; attempt++) {
+    const current = await callResource<ObjectsRequest, ObjectsResponse>(
+      "objects",
+      { action: "get", id: objectId },
+      { jwt, myceliaUrl },
+    );
+    checkCoverage(current, new Date(coverageStart), new Date(coverageEnd));
+    const title = current.name || "Conversation";
+    const history = current.summaries ?? [];
+    if (
+      (!allowExisting && !hasNoSummaries(current)) ||
+      history.some((s: { jobId?: string }) => s.jobId === summaryEntry.jobId)
+    ) {
+      return { objectId, title, skipped: true };
+    }
+    try {
+      await callResource<ObjectsRequest, ObjectsResponse>("objects", {
+        action: "update",
+        id: objectId,
+        version: current.version ?? 0,
+        field: "summaries",
+        value: [...history, summaryEntry],
+      }, { jwt, myceliaUrl });
+      return { objectId, title, skipped: false };
+    } catch (error) {
+      if (
+        attempt || !(error instanceof Error) ||
+        !("status" in error && error.status === 409 ||
+          error.message.includes("Object was modified by another user"))
+      ) {
+        throw error;
+      }
+    }
   }
-
-  if (!allowExisting && !hasNoSummaries(currentObject)) {
-    return {
-      objectId: existingObjectId.toString(),
-      title: currentObject.name || "Conversation",
-      skipped: true,
-    };
-  }
-
-  const title = currentObject.name || "Conversation";
-  const currentSummaries = currentObject.summaries || [];
-  const newSummaries = [...currentSummaries, summaryEntry];
-
-  await callResource<ObjectsRequest, ObjectsResponse>("objects", {
-    action: "update",
-    id: existingObjectId.toString(),
-    version: currentObject.version ?? 0,
-    field: "summaries",
-    value: newSummaries,
-  }, { jwt, myceliaUrl });
-
-  return { objectId: existingObjectId.toString(), title, skipped: false };
 }
 
 async function createConversationWithSummary(
@@ -631,25 +649,19 @@ async function setSummarizationFailure(
 
 async function releaseClaim(
   objectId: string,
+  jobId: string,
   jwt: string,
   myceliaUrl: string,
 ): Promise<void> {
   try {
-    const obj = await callResource<ObjectsRequest, ObjectsResponse>("objects", {
-      action: "get",
-      id: objectId,
-    }, { jwt, myceliaUrl }) as any;
-    if (obj) {
-      await callResource<ObjectsRequest, ObjectsResponse>("objects", {
-        action: "update",
-        id: objectId,
-        version: obj.version ?? 0,
-        field: "_summarizationClaim",
-        value: null,
-      }, { jwt, myceliaUrl });
-    }
+    // A stale worker must not clear a newer owner's claim.
+    await callResource<ObjectsRequest, ObjectsResponse>("objects", {
+      action: "releaseSummarization",
+      ids: [objectId],
+      jobId,
+    }, { jwt, myceliaUrl });
   } catch {
-    // Best effort - claim will time out eventually
+    // Best effort - claim will time out eventually.
   }
 }
 
@@ -675,6 +687,17 @@ async function summarizeConversationRange(
   }
   const jobId = job.id ?? "unknown";
 
+  const checkCurrentClip = async () => {
+    if (!existingObjectId) return;
+    const current = await callResource<ObjectsRequest, ObjectsResponse>(
+      "objects",
+      { action: "get", id: existingObjectId.toString() },
+      { jwt, myceliaUrl },
+    );
+    checkCoverage(current, start, end);
+  };
+  // Targets in a batch may have been queued long before this turn.
+  if (!jobData.objectId) await checkCurrentClip();
   const transcripts = await loadTranscripts(jwt, myceliaUrl, start, end);
   const utterances = selectSummaryUtterances(transcripts ?? [], start, end);
   if (utterances.length === 0) {
@@ -806,6 +829,7 @@ async function summarizeConversationRange(
     jobData.fallbackModel,
     "SUMMARIZATION_FALLBACK_MODEL",
   );
+  await checkCurrentClip();
   const completion = await callResource<any, any>("llm", {
     action: "completions",
     model: modelAlias,
@@ -846,6 +870,7 @@ async function summarizeConversationRange(
   // A language edit must never send an excerpt to another route. If the
   // provider cannot perform it, keep the complete original note.
   if (plan && route?.providerProfileId && route.resolvedModel) {
+    await checkCurrentClip();
     try {
       const maxTokens = Math.min(512, jobData.maxTokens);
       translation = await callResource<any, any>("llm", {
@@ -925,7 +950,7 @@ async function summarizeConversationRange(
   // Title comes from the combined call above; a model that ignored the JSON
   // contract falls back to a locally derived title.
   const stripSources = (text: string) =>
-    cited ? text.replace(/\[S\d+\]/gi, "").trim() : text;
+    cited ? stripRecordingSources(text) : text;
   const title = stripSources(noteTitle) ||
     deriveTitleFromPrompt(stripSources(note));
   (summaryEntry as any).titleProvenance = {
@@ -1258,7 +1283,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
             jwt,
             myceliaUrl,
           );
-          await releaseClaim(target.objectId, jwt, myceliaUrl);
+          await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
         }
         if (
           typeof result.objectId === "string" &&
@@ -1293,7 +1318,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
         }
       } else {
         if (target.objectId) {
-          await releaseClaim(target.objectId, jwt, myceliaUrl);
+          await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
         }
         skipped++;
         errors.push(
@@ -1306,6 +1331,12 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
         );
       }
     } catch (error) {
+      if (error instanceof RecordingChanged && target.objectId) {
+        await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
+        skipped++;
+        skips.push(target.objectId + ": recording changed");
+        continue;
+      }
       console.error(
         `[summarization] Job ${job.id}: failed to summarize conversation ${
           target.objectId ?? "unknown"
@@ -1313,7 +1344,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
         error,
       );
       if (target.objectId) {
-        await releaseClaim(target.objectId, jwt, myceliaUrl);
+        await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
       }
       const errorMessage = error instanceof Error
         ? error.message
@@ -1361,7 +1392,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
         summaries,
         hasMore: hasMore ?? false,
         message:
-          `All ${skipped} candidate(s) were already summarized or claimed by other jobs`,
+          `All ${skipped} candidate(s) changed, were already summarized or were claimed by other jobs`,
       };
     }
     const firstError = errors[0] ?? "No conversation could be summarized";

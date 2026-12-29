@@ -1,3 +1,4 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { RECORDING_TEMPLATES_V1 } from "./recording-templates-v1.ts";
 import { autoInstructions, recordingLanguage } from "./recording-language.ts";
 import { AUTO_NOTES_V3 } from "./recording-auto-v3.ts";
@@ -70,6 +71,55 @@ export function buildRecordingInput(
   return { system, user, cited, language };
 }
 
+// Parse the same CommonMark grammar used by ReactMarkdown. Definitions can
+// span lines or live inside a block quote. Edit only model-supplied transcript
+// destinations, leaving all other Markdown and its original spacing intact.
+function stripTranscriptDestinations(text: string): string {
+  if (!text.includes("[") && !text.includes("<")) return text;
+  const root = fromMarkdown(text);
+  type Node = typeof root | (typeof root.children)[number];
+  const edits: { start: number; end: number; label: string }[] = [];
+  function walk(node: Node) {
+    if ("url" in node && node.position) {
+      let path = "";
+      try {
+        path = new URL(node.url, "https://localhost/").pathname;
+      } catch {
+        // Invalid URLs cannot be Mycelia transcript links.
+      }
+      if (/^\/transcript\/?$/i.test(path)) {
+        const { start, end } = node.position;
+        if (start.offset != null && end.offset != null) {
+          // Preserve a speech marker inside an inline link for local resolution.
+          const raw = text.slice(start.offset, end.offset);
+          const label = node.type === "link"
+            ? raw.match(/^\[S\d+(?:[ \t]*,[ \t]*S\d+)*\]/i)?.[0] ?? ""
+            : "";
+          edits.push({ start: start.offset, end: end.offset, label });
+          return;
+        }
+      }
+    }
+    if ("children" in node) node.children.forEach(walk);
+  }
+  walk(root);
+  for (const { start, end, label } of edits.reverse()) {
+    text = text.slice(0, start) + label + text.slice(end);
+  }
+  // A definition immediately after prose is parsed as plain text. Avoid
+  // leaving it as an apparent destination when pasting into other editors.
+  return text.replace(
+    /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\n]*/gim,
+    "",
+  );
+}
+
+export function stripRecordingSources(text: string) {
+  return stripTranscriptDestinations(text)
+    .replace(/\[S\d+(?:[ \t]*,[ \t]*S\d+)*\](?:\([^()\n]*\))?/gi, "")
+    .trim();
+}
+
 // The model supplies only a line number. Resolve it against the filtered speech
 // in this job, never against the raw transcript collection or a model-provided URL.
 export function linkRecordingSources(
@@ -77,15 +127,8 @@ export function linkRecordingSources(
   speech: Speech[],
   start: Date,
 ) {
+  const cleaned = stripTranscriptDestinations(text);
   // Some models group the IDs inside one pair of brackets.
-  // A model-provided transcript URL is not evidence. Strip inline
-  // destinations and link definitions before resolving IDs locally.
-  const cleaned = text
-    .replace(/\]\(\s*<?(?:https?:\/\/[^/\s)]+)?\/transcript\?[^)]*\)/gi, "]")
-    .replace(
-      /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\n]*/gim,
-      "",
-    );
   const normalized = cleaned.replace(
     /\[(S\d+(?:[ \t]*,[ \t]*S\d+)+)\](?:\([^()\n]*\))?/gi,
     (_, group: string) =>

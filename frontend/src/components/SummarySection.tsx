@@ -211,7 +211,10 @@ export function SummarySection({ object, summaryJobId, onSummaryClick, onStarSum
                     variant={currentSummary?.starred ? "default" : "ghost"}
                     size="sm"
                     className="h-7 px-2"
-                    onClick={() => onStarSummary(currentIndex)}
+                    onClick={() => {
+                      setCurrentIndex(currentIndex);
+                      onStarSummary(currentIndex);
+                    }}
                     aria-label={currentSummary?.starred ? "Unstar summary" : "Star summary"}
                   >
                     <Star className={`h-4 w-4 ${currentSummary?.starred ? "fill-current" : ""}`} />

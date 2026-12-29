@@ -20,10 +20,12 @@ export function applySummaryStar<T extends StarTarget>(
       : !item.jobId && +new Date(item.date) === change.date
   );
   if (matches.length !== 1) return;
-  return history.map((item) => ({
-    ...item,
-    starred: item === matches[0] && change.starred,
-  }));
+  return history.map((item) => {
+    if (item === matches[0]) return { ...item, starred: change.starred };
+    // A pending unstar applies only to its target. Another tab may have
+    // selected a different version while this edit was waiting.
+    return change.starred && item.starred ? { ...item, starred: false } : item;
+  });
 }
 
 export type SummaryHistoryFilters = {
@@ -68,6 +70,7 @@ export type SummaryHistoryEntry = {
     completionTokens?: number;
     totalTokens?: number;
     cost?: number;
+    partial?: boolean;
   };
   jobId?: string;
   jobState?: string;

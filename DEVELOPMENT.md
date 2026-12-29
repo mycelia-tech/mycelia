@@ -1702,8 +1702,10 @@ off. The worker never saves a truncated summary.
 
 Add `{{transcript_sources}}` to a custom template to opt in to
 numbered speech and links. The worker maps source IDs to filtered utterance
-ranges. It discards model-supplied transcript destinations before resolving
-citations. The displayed offset is relative to the start of the recording range.
+ranges. It uses the CommonMark parser from the frontend Markdown stack
+(`mdast-util-from-markdown`) to discard model-supplied transcript links and
+reference definitions before resolving citations. The displayed offset
+is relative to the start of the recording range.
 The link opens the current transcript for that interval. The model chooses
 which statements each line supports, so verify important claims against speech.
 
@@ -1712,10 +1714,14 @@ range. Entering notes requests inference even on short clips. They are stored
 with the job and summary, separate from the system prompt. Batch jobs never
 inherit them. Manual regeneration appends a version and keeps previous stars.
 Jobs targeting an object require one clip. Explicit bounds must fit inside it.
-Batch processing skips multi-clip conversations. Use Export meeting for those.
+Batch processing and model reruns skip multi-clip conversations. Use Export
+meeting for those. A queued clip is checked before reading speech, before
+inference and again before the result is saved. Changed ranges that no
+longer contain the requested speech are skipped and the claim is released.
 The page applies pending star changes to the latest history by job ID or
-legacy timestamp. MongoDB checks the version when writing the summaries
-array. A conflicting edit must refresh the object before saving again.
+legacy timestamp. Object updates check the version at the MongoDB write.
+On a conflict the worker tries once to append to the latest history, reusing
+the existing response without calling the model again.
 
 Extraction and summarization triggers run every five minutes. Source failures
 are retained and retried with bounded exponential backoff:

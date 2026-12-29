@@ -144,6 +144,25 @@ it("regenerates with personal notes and the pinned model, then opens the new ver
   expect(screen.getByRole("button", { name: "Unstar summary" })).toBeTruthy();
 });
 
+it("keeps the initially starred version open when its star is removed", () => {
+  const client = new QueryClient();
+  const show = (starred: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <SummarySection
+          object={{ summaries: [{ ...old, starred }, latest] } as unknown as Parameters<typeof SummarySection>[0]["object"]}
+          onStarSummary={() => {}}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(show(true));
+  fireEvent.click(screen.getByRole("button", { name: "Unstar summary" }));
+  view.rerender(show(false));
+  expect(screen.getByText("First version")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Star summary" })).toBeTruthy();
+});
+
 it("keeps new timeline ranges separate from retries and omits empty context", async () => {
   const close = vi.fn();
   render(

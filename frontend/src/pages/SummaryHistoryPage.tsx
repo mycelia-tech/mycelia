@@ -577,7 +577,7 @@ export default function SummaryHistoryPage() {
           : " across all dates"
       }${
         model !== "all" ? `, from ${model}` : ""
-      }. Append one new version per conversation using ${rerunTargetModel}. Originals are kept; existing target-model versions and queued jobs are skipped.`,
+      }. Append one new version per conversation using ${rerunTargetModel}. Originals are kept. Multiple clips, existing target-model versions and queued jobs are skipped.`,
       actionLabel: "Rerun summaries",
     });
     if (!accepted) return;

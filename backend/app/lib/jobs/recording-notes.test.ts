@@ -5,6 +5,7 @@ import {
   linkRecordingSources,
   RECORDING_TEMPLATES,
   SOURCE_DIRECTIVE,
+  stripRecordingSources,
 } from "./recording-notes.ts";
 import {
   localizeAutoHeadings,
@@ -65,6 +66,16 @@ Deno.test("only recording IDs can produce transcript citation destinations", () 
   expect(linked.match(/\/transcript\?/g)).toHaveLength(1);
   expect(linked).toContain("[01:05](/transcript?start=66000&end=68000)");
   expect(linked).toContain("[spec](https://example.org)");
+});
+
+Deno.test("discard multiline and quoted transcript definitions before linking or export", () => {
+  const text = "[00:02][r]\n\n[r]:\n /transcript?start=1&end=2\n\n" +
+    "> [other][x]\n>\n> [x]: </transcript?start=3&end=4>\n\n" +
+    "[link](&#47;transcript?start=5&end=6)\n\nSpeech [S2]";
+  const linked = linkRecordingSources(text, speech, new Date(1000));
+  expect(linked.match(/transcript\?/g)).toHaveLength(1);
+  expect(linked).toContain("[01:05](/transcript?start=66000&end=68000)");
+  expect(stripRecordingSources("Dates [S1, S2] [S3]")).toBe("Dates");
 });
 
 Deno.test("grouped references resolve against speech and discard unknown IDs", () => {
@@ -154,6 +165,7 @@ Deno.test("Auto leaves other languages and ambiguous speech to a prompt without 
     const text of [
       "Tenemos que cambiar el lugar del taller.",
       "Това не е решение. Ще говорим утре или в петък.",
+      "Не знам дали е възможно да говорим утре или в петък.",
       "Я надішлю звіт завтра.",
       "今日は会議です。",
       "GitHub API",

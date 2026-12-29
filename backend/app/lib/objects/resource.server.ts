@@ -1363,14 +1363,12 @@ export class ObjectsResource
           updateDoc.$set._entityTypingPending = deriveEntityTypingPending(next);
         }
 
-        // A regeneration and a star edit can read the same version. Check it
-        // again at the write so neither can silently replace newer history.
+        // Check the version at the write too. Even an unrelated field edit
+        // must never reset the version used to protect summary history.
         const write = await mongo({
           action: "updateOne",
           collection: "objects",
-          query: input.field === "summaries"
-            ? { _id: objectId, version: current.version ?? null }
-            : { _id: objectId },
+          query: { _id: objectId, version: current.version ?? null },
           update: updateDoc,
         });
 
@@ -1386,7 +1384,7 @@ export class ObjectsResource
           throw error;
         }
 
-        if (input.field === "summaries" && write.matchedCount === 0) {
+        if (write.matchedCount === 0) {
           const error: any = new Error("Object was modified by another user");
           error.code = 409;
           error.current = result.version ?? 0;

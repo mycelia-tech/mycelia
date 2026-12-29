@@ -20,7 +20,9 @@ it("applies a pending star to the latest versions without replacing their text",
   ]);
   expect(applySummaryStar([next], change)).toBeUndefined();
   const legacy = { date: new Date(1), starred: true };
-  expect(applySummaryStar([legacy, next], summaryStarChange(legacy))?.[0].starred).toBe(false);
+  // A pending unstar must not clear a newer selection in another tab.
+  expect(applySummaryStar([{ ...legacy, starred: false }, next], summaryStarChange(legacy)))
+    .toEqual([{ ...legacy, starred: false }, next]);
   expect(applySummaryStar([legacy, legacy], summaryStarChange(legacy))).toBeUndefined();
 });
 

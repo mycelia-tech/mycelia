@@ -436,6 +436,123 @@ Deno.test("reject disjoint clips or out-of-bounds speech before transcript acces
   expect(actions).toEqual(["get", "get", "get"]);
 });
 
+Deno.test("a shortened queued clip is skipped before reading or saving its speech", async () => {
+  const start = new Date(1000);
+  const end = new Date(61000);
+  const id = "65b000000000000000000000";
+  for (const when of ["queued", "loaded", "generating"]) {
+    let changed = when === "queued";
+    let reads = 0;
+    let calls = 0;
+    let writes = 0;
+    const released: unknown[] = [];
+    const full = { _id: id, version: 1, timeRanges: [{ start, end }] };
+    using _fetch = stub(globalThis, "fetch", (_req, init) => {
+      const body = EJSON.parse(String(init?.body));
+      const reply = (v: unknown) =>
+        Promise.resolve(new Response(EJSON.stringify(v)));
+      switch (body.action) {
+        case "list":
+          return reply([full]);
+        case "claimSummarization":
+          return reply({ claimed: [id] });
+        case "get":
+          return reply(
+            changed
+              ? { ...full, timeRanges: [{ start, end: new Date(21000) }] }
+              : full,
+          );
+        case "find":
+          reads++;
+          changed = when === "loaded";
+          return reply([{
+            start,
+            end,
+            text: "The meeting will be held tomorrow.",
+          }]);
+        case "completions":
+          calls++;
+          changed = true;
+          return reply({
+            model: "small",
+            choices: [{ message: { content: "Tomorrow. [S1]" } }],
+          });
+        case "releaseSummarization":
+          released.push({ ids: body.ids, jobId: body.jobId });
+          return reply({ released: 1 });
+        case "update":
+          writes++;
+          return reply({});
+        default:
+          throw new Error(body.action);
+      }
+    });
+    const data = schema.parse({ type: "summarization" });
+    const result = await use({ id: "batch", data } as unknown as Job<JobData>);
+    expect(result).toMatchObject({ success: true, skipped: 1, processed: 0 });
+    expect(reads).toBe(when === "queued" ? 0 : 1);
+    expect(calls).toBe(when === "generating" ? 1 : 0);
+    expect(writes).toBe(0);
+    expect(released).toEqual([{ ids: [id], jobId: "batch" }]);
+  }
+});
+
+Deno.test("rebase a conflicted append on fresh history without repeating inference", async () => {
+  const start = new Date(1000);
+  const end = new Date(61000);
+  const id = "65b000000000000000000000";
+  const other = { text: "Another version", jobId: "other", starred: true };
+  let calls = 0;
+  let writes = 0;
+  using _fetch = stub(globalThis, "fetch", (_req, init) => {
+    const body = EJSON.parse(String(init?.body));
+    const reply = (v: unknown) =>
+      Promise.resolve(new Response(EJSON.stringify(v)));
+    switch (body.action) {
+      case "get":
+        return reply({
+          _id: id,
+          version: writes + 1,
+          summaries: writes ? [other] : [],
+          timeRanges: [{ start, end }],
+        });
+      case "find":
+        return reply([{
+          start,
+          end,
+          text: "We decided to release on Friday.",
+        }]);
+      case "completions":
+        calls++;
+        return reply({
+          model: "small",
+          choices: [{ message: { content: "Friday. [S1]" } }],
+        });
+      case "update":
+        if (body.field === "summaries") {
+          writes++;
+          if (writes === 1) {
+            return Promise.resolve(new Response("Conflict", { status: 409 }));
+          }
+          expect(body.version).toBe(2);
+          expect(body.value[0]).toEqual(other);
+          expect(body.value[1].jobId).toBe("retry");
+        }
+        return reply({});
+      default:
+        throw new Error(body.action);
+    }
+  });
+  const data = schema.parse({
+    type: "summarization",
+    objectId: id,
+    allowExisting: true,
+  });
+  await use({ id: "retry", data } as unknown as Job<JobData>);
+  expect(calls).toBe(1);
+  expect(writes).toBe(2);
+});
+
 Deno.test("written notes cannot bleed into a batch, including raw jobs from JSON manifests", async () => {
   const data = { type: "summarization", recordingNotes: "For one recording" };
   await expect(use({ id: "test", data } as unknown as Job<JobData>)).rejects

@@ -6,7 +6,7 @@
 
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
 - Open a timestamp to check a point against the current transcript. The model chooses the supporting lines, so verify important decisions and deadlines before acting on them.
-- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. Automatic summaries skip conversations with several clips to keep speech in the gaps private. Use **Export meeting** for these conversations. Text recaps omit internal transcript links from saved notes.
+- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. Automatic summaries and bulk reruns skip conversations with several clips to keep speech in the gaps private. Use **Export meeting** for these conversations. Text recaps omit internal transcript links from saved notes.
 - **Copy Markdown** and **Download .md** include the title, selected summary and transcript links. The export omits the separate notes field and other versions. Check the generated text before sharing it. The links include your server address and require access to Mycelia.
 
 ### Language and model behavior
@@ -17,7 +17,7 @@
 
 ### Upgrade
 
-This is a source-only prerelease. Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together. Let the backend run migrations `0099`, `0102` and `0103`. They add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
+This is a source-only prerelease. Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together, including the backend Deno lockfile for the Markdown parser. Let the backend run migrations `0099`, `0102` and `0103`. They add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
 
 For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0103`, `0102`, `0099`) if they are the last three applied. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
 
