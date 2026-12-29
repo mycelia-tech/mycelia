@@ -731,6 +731,15 @@ provider call as a single bounded lookahead; promotion still requires a claim.
 The cursor uses the diarization work index, a 5-second Mongo deadline, and an
 explicit `mongo.closeCursor` call whenever a batch stops early.
 
+For missing audio, candidate selection first probes the ready backlog index
+without sorting. Its first hit can be newer than a retry, so a second probe
+checks for strictly earlier eligible work using the same retry cutoff.
+Only a proven lower bound is applied to the time-ordered pending cursor.
+After three inconclusive probes the cursor uses the original range. Targeted
+recordings and generation builds skip this optimization. Candidate pages hold
+16 references and sequence pages hold 64 metadata rows, with the existing
+5,000-row cap per cursor. Audio stays out of both projections.
+
 One `diarization-…` campaign is the durable identity of a historical backfill,
 not a container and not a single BullMQ job. Every bounded job and its `hasMore`
 continuation keep the same campaign id. A successful batch schedules the next
@@ -1324,6 +1333,16 @@ at all — the second stack should always run its own.
 Each backend, mongo, and python-worker container is limited to 2 CPUs / 4 GB, so
 two full stacks are a significant memory load. If the second branch only touches
 frontend code, prefer Option 1.
+
+`JOB_PROCESS_LIMIT` caps concurrent Deno job subprocesses across queues in
+one backend. It defaults to 4 in `APP_MODE=dev` and 0 (no shared cap) otherwise.
+Set it in `.env` and recreate the backend to override the default. Use 0 or an
+integer of at least 2. Per-worker concurrency and provider limits still apply.
+BullMQ can report more active jobs than child processes because it renews the
+locks of jobs waiting for a slot. The local timeout starts on admission.
+Admission follows arrival order except that media recognition coordinators
+leave a slot for work they depend on. Other backend replicas, HTTP requests,
+manifest discovery, and health checks are outside this cap.
 
 ## Frontend Development
 

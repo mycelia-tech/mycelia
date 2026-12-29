@@ -9,31 +9,56 @@ import { assertJobServicesHealthy } from "./service-health.ts";
 import { getJobTimeoutMinutes, getJobTimeoutMs } from "./job-timeouts.ts";
 import { isCancelledJobRecord } from "./job-state.ts";
 import { deferInProgressMediaEventJob } from "./media-event-in-progress-delay.ts";
+import {
+  jobProcessLimit,
+  JobProcessPool,
+  verifyWaitingJobLock,
+  withJobChild,
+} from "./job-process-pool.ts";
 
-const activeChildren = new Map<string, Deno.ChildProcess>();
+const processPool = new JobProcessPool(
+  jobProcessLimit(Deno.env.get("JOB_PROCESS_LIMIT"), Deno.env.get("APP_MODE")),
+);
 
-/**
- * True while this process still has a live worker child for the job. The queue
- * can lose its record of a job (a Redis restart drops everything written since
- * the last snapshot) while the work itself is very much still in flight.
- */
+// Include waiting jobs so the orphan reaper does not requeue them after a
+// Redis restart. The execution timeout excludes time waiting for a slot.
 export function isJobRunningLocally(jobId: string): boolean {
-  return activeChildren.has(jobId);
+  return processPool.has(jobId);
+}
+
+export function jobExecutionElapsedMs(
+  jobId: string,
+  queueStart: number,
+): number {
+  return processPool.elapsedMs(jobId, queueStart);
 }
 
 export function cancelRunningJob(jobId: string): boolean {
-  const child = activeChildren.get(jobId);
-  if (!child) return false;
-
-  try {
-    child.kill("SIGKILL");
-    return true;
-  } catch {
-    return false;
-  }
+  return processPool.cancel(jobId);
 }
 
 export async function processJob(job: Job<JobData>): Promise<JobResult> {
+  if (!job.id) throw new Error("Missing job id");
+  return await processPool.run(
+    job.id,
+    job.data.type,
+    async (signal, waited) => {
+      if (waited) {
+        await verifyWaitingJobLock(job);
+        signal.throwIfAborted();
+        console.log(
+          "[Processor] Admitted queued " + job.data.type + " job " + job.id,
+        );
+      }
+      return await executeJob(job, signal);
+    },
+  );
+}
+
+async function executeJob(
+  job: Job<JobData>,
+  signal: AbortSignal,
+): Promise<JobResult> {
   const jobType = job.data.type;
   const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
   const capability = jobRegistry.getOrThrow(jobType);
@@ -87,6 +112,7 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
 
   const sdkPath = Deno.cwd();
 
+  signal.throwIfAborted();
   const tmpDir = await Deno.makeTempDir({
     prefix: `mycelia-${job.id}-`,
   });
@@ -144,11 +170,22 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
     stderr: "piped",
   });
 
-  const child = cmd.spawn();
-  if (job.id) activeChildren.set(job.id, child);
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  return await withJobChild(
+    cmd,
+    signal,
+    (child) => processChild(job, child, mergedJobData, cancellationMongo),
+  );
+}
 
-  const mongo = await getMongoResource(await getServerAuth());
+async function processChild(
+  job: Job<JobData>,
+  child: Deno.ChildProcess,
+  mergedJobData: JobData,
+  mongo: Awaited<ReturnType<typeof getMongoResource>>,
+): Promise<JobResult> {
+  const jobType = job.data.type;
+  const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let logQueue = Promise.resolve();
 
   const enqueueLog = (
@@ -183,12 +220,18 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
     return { lines, rest };
   };
 
-  const writer = child.stdin.getWriter();
-  await writer.write(new TextEncoder().encode(EJSON.stringify({
-    ...mergedJobData,
-    id: job.id,
-  })));
-  await writer.close();
+  const writeInput = async () => {
+    const writer = child.stdin.getWriter();
+    try {
+      await writer.write(new TextEncoder().encode(EJSON.stringify({
+        ...mergedJobData,
+        id: job.id,
+      })));
+      await writer.close();
+    } finally {
+      writer.releaseLock();
+    }
+  };
 
   let stdoutContent = "";
   let stderrContent = "";
@@ -271,7 +314,7 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
   };
 
   const runChild = async () => {
-    await Promise.all([readStdout(), readStderr()]);
+    await Promise.all([readStdout(), readStderr(), writeInput()]);
 
     const { code } = await child.status;
 
@@ -303,11 +346,6 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
       runChild(),
       new Promise<never>((_resolve, reject) => {
         timeoutId = setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // Ignore kill errors; we still fail the job on timeout.
-          }
           reject(
             new Error(
               `Job timed out after ${
@@ -370,7 +408,6 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
 
     return result;
   } finally {
-    if (job.id) activeChildren.delete(job.id);
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
     }

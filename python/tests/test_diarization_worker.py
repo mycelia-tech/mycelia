@@ -257,6 +257,7 @@ class DiarizationWorkerTest(TestCase):
             sequences = list(get_diarization_sequences(limit=1))
 
         self.assertEqual(len(sequences), 1)
+        self.assertEqual(cursor.call_args.kwargs["batch_size"], 64)
         options = cursor.call_args.args[2]
         self.assertNotIn("data", options["projection"])
         self.assertEqual(options["hint"], "audio_chunks_diarization_pending_v2")
@@ -286,19 +287,88 @@ class DiarizationWorkerTest(TestCase):
                 self.closed = True
 
         source = ClosingCursor()
-        with patch(
-            "diarization_worker.mongo_cursor",
-            return_value=source,
-        ) as cursor:
+        start = datetime(2024, 1, 1, tzinfo=UTC)
+        with (
+            patch("diarization_worker.call_resource", side_effect=[
+                {"start": start}, None,
+            ]) as probe,
+            patch("diarization_worker.mongo_cursor", return_value=source) as cursor,
+        ):
             candidates = list(get_diarization_recording_candidates(limit=2))
 
         self.assertEqual(candidates, [first, second])
         self.assertTrue(source.closed)
+        self.assertEqual(cursor.call_args.kwargs["batch_size"], 16)
+        self.assertEqual(cursor.call_args.args[1]["start"], {"$gte": start})
+        self.assertEqual(probe.call_args.args[1]["query"]["start"], {"$lt": start})
         options = cursor.call_args.args[2]
-        self.assertEqual(options["projection"], {"original_id": 1})
+        self.assertEqual(options["projection"], {"_id": 0, "original_id": 1})
+        self.assertEqual(options["sort"], {"start": 1})
         self.assertEqual(options["hint"], "audio_chunks_diarization_pending_v2")
         self.assertEqual(options["limit"], 5_000)
         self.assertEqual(options["maxTimeMS"], 5_000)
+
+    def test_candidate_window_keeps_earlier_retries_ties_and_cursor(self):
+        first = datetime(2024, 1, 1, tzinfo=UTC)
+        retry = first + timedelta(minutes=1)
+        clean = first + timedelta(minutes=2)
+        bounds = {"$gte": first, "$gt": first, "$lte": clean}
+        with (
+            patch("diarization_worker.call_resource", side_effect=[
+                {"start": clean}, {"start": retry}, None,
+            ]) as probe,
+            patch("diarization_worker.mongo_cursor", return_value=iter([])) as cursor,
+        ):
+            list(get_diarization_recording_candidates({"start": bounds}))
+
+        final = cursor.call_args.args[1]
+        self.assertEqual(bounds["$gte"], first)
+        self.assertEqual(final["start"], {**bounds, "$gte": retry})
+        self.assertEqual(final["diarizationFailure.status"], {"$ne": "needs_attention"})
+        self.assertIsNone(final["diarized_at"])
+        self.assertIsNone(final["processing_by"])
+        self.assertEqual(probe.call_count, 3)
+        for call, upper in zip(probe.call_args_list, [None, clean, retry]):
+            body = call.args[1]
+            self.assertEqual(body["action"], "findOne")
+            self.assertEqual(body["options"], {
+                "projection": {"_id": 0, "start": 1},
+                "hint": "audio_chunks_diarization_ready_backlog_v1",
+                "maxTimeMS": 5_000,
+            })
+            expected = {**bounds, "$lt": upper} if upper else bounds
+            self.assertEqual(body["query"], {**final, "start": expected})
+
+    def test_candidate_window_falls_back_without_a_proven_lower_bound(self):
+        now = datetime.now(tz=UTC)
+        for results in [[{}], [{"start": now - timedelta(seconds=i)} for i in range(3)]]:
+            with (
+                patch("diarization_worker.call_resource", side_effect=results) as probe,
+                patch("diarization_worker.mongo_cursor", return_value=iter([])) as cursor,
+            ):
+                list(get_diarization_recording_candidates())
+                self.assertEqual(cursor.call_args.args[1], probe.call_args_list[0].args[1]["query"])
+
+    def test_empty_backlog_does_not_open_candidate_cursor(self):
+        with (
+            patch("diarization_worker.call_resource", return_value=None),
+            patch("diarization_worker.mongo_cursor") as cursor,
+        ):
+            self.assertEqual(list(get_diarization_recording_candidates()), [])
+            cursor.assert_not_called()
+
+    def test_generation_and_targeted_candidates_skip_backlog_probes(self):
+        with (
+            patch("diarization_worker.call_resource") as probe,
+            patch("diarization_worker.mongo_cursor", return_value=iter([])) as cursor,
+        ):
+            list(get_diarization_recording_candidates(include_diarized=True))
+            self.assertNotIn("diarized_at", cursor.call_args.args[1])
+            self.assertEqual(cursor.call_args.args[2]["hint"], "audio_chunks_diarization_coverage_v1")
+            original_id = ObjectId()
+            list(get_diarization_recording_candidates({"original_id": original_id}))
+            self.assertEqual(cursor.call_args.args[1]["original_id"], original_id)
+            probe.assert_not_called()
 
     def test_claimed_sequence_hydrates_only_owned_ids_in_original_order(self):
         sequence = _sequence()

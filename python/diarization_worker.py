@@ -53,6 +53,8 @@ MAX_SEQUENCE_GAP = timedelta(
 DIARIZATION_CURSOR_MAX_TIME_MS = 5_000
 DIARIZATION_CURSOR_MAX_DOCUMENTS = 5_000
 DIARIZATION_RECORDING_CANDIDATE_LIMIT = 64
+DIARIZATION_CANDIDATE_PAGE_SIZE = 16
+DIARIZATION_SEQUENCE_PAGE_SIZE = 64
 DIARIZATION_HYDRATE_MAX_TIME_MS = 5_000
 DIARIZATION_METADATA_PROJECTION = {
     '_id': 1,
@@ -600,7 +602,7 @@ def get_diarization_sequences(limit=10, filters=None, max_sequence_length=MAX_SE
         # its slot; the continuation watchdog can start a fresh bounded pass.
         "limit": DIARIZATION_CURSOR_MAX_DOCUMENTS,
         "maxTimeMS": DIARIZATION_CURSOR_MAX_TIME_MS,
-    })
+    }, batch_size=DIARIZATION_SEQUENCE_PAGE_SIZE)
     try:
         for chunk in cursor:
             if limit is not None and yielded >= limit:
@@ -665,6 +667,41 @@ def get_diarization_sequences(limit=10, filters=None, max_sequence_length=MAX_SE
             yield seq
 
 
+def _narrow_candidate_window(query: dict[str, Any]) -> dict[str, Any] | None:
+    """Skip a blocked prefix only after proving no earlier work is eligible."""
+    bounds = query.get("start", {})
+    if "original_id" in query or not isinstance(bounds, dict):
+        return query
+
+    # The backlog index can reject blocked chunks without reading their audio.
+    # Its order is status/retryAt/start, so its first hit alone is NOT a safe
+    # time boundary. Probe strictly earlier times with the same retry deadline.
+    # Usually two probes suffice. Limit the extra work for mixed retry buckets.
+    earliest = None
+    probe = query
+    for _ in range(3):
+        hit = call_resource("mongo", {
+            "action": "findOne",
+            "collection": "audio_chunks",
+            "query": probe,
+            "options": {
+                "projection": {"_id": 0, "start": 1},
+                "hint": "audio_chunks_diarization_ready_backlog_v1",
+                "maxTimeMS": DIARIZATION_CURSOR_MAX_TIME_MS,
+            },
+        })
+        if hit is None:
+            if earliest is None:
+                return None
+            # Keep ties and the caller's exclusive cursor / upper bound.
+            return {**query, "start": {**bounds, "$gte": earliest}}
+        earliest = hit.get("start")
+        if not isinstance(earliest, datetime):
+            break
+        probe = {**query, "start": {**bounds, "$lt": earliest}}
+    return query
+
+
 def get_diarization_recording_candidates(
     filters: dict[str, Any] | None = None,
     *,
@@ -684,8 +721,12 @@ def get_diarization_recording_candidates(
         filters,
         include_diarized=include_diarized,
     )
+    if not include_diarized:
+        base_filters = _narrow_candidate_window(base_filters)
+        if base_filters is None:
+            return
     cursor = mongo_cursor('audio_chunks', base_filters, {
-        "projection": {'original_id': 1},
+        "projection": {'_id': 0, 'original_id': 1},
         "sort": {"start": 1},
         "hint": (
             "audio_chunks_diarization_coverage_v1"
@@ -694,7 +735,7 @@ def get_diarization_recording_candidates(
         ),
         "limit": DIARIZATION_CURSOR_MAX_DOCUMENTS,
         "maxTimeMS": DIARIZATION_CURSOR_MAX_TIME_MS,
-    })
+    }, batch_size=DIARIZATION_CANDIDATE_PAGE_SIZE)
     seen: set[ObjectId] = set()
     try:
         for chunk in cursor:
