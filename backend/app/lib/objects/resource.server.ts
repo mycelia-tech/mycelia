@@ -29,6 +29,7 @@ import {
   TIMELINE_OBJECT_CATEGORIES,
 } from "./timeline-density.ts";
 import { listTagOptions } from "./tag-options.ts";
+import { meetingEmojiOnCreate } from "./meeting-icon.ts";
 
 const zIcon = z.union([
   z.object({
@@ -129,6 +130,11 @@ const zObjectInput = z.object({
 
 const createObjectSchema = z.object({
   action: z.literal("create").describe("Create a new object"),
+  meetingSourceIds: z.array(
+    z.string().refine((id) => ObjectId.isValid(id), "Invalid conversation ObjectId"),
+  ).max(500).nullish().describe(
+    "Selected conversations for automatic meeting icon selection. Omit for a time-only export.",
+  ),
   object: zObjectInput.describe(
     "The object data to create. Can represent people, events, places, relationships, or promises.",
   ),
@@ -1204,9 +1210,11 @@ export class ObjectsResource
 
     switch (input.action) {
       case "create": {
+        const emoji = await meetingEmojiOnCreate(input, caller ?? auth);
         const now = new Date();
         const doc = {
           ...input.object,
+          ...(emoji ? { icon: { text: emoji } } : {}),
           _listCategories: deriveObjectListCategories(input.object),
           _entityTypingPending: deriveEntityTypingPending(input.object),
           version: 1,

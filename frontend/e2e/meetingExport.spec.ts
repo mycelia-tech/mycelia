@@ -28,6 +28,7 @@ test("join only selected conversations, review, save, and export from a phone", 
   await page.route(BASE_URL + "/api/resource/objects", async (route) => {
     const body = route.request().postDataJSON();
     expect(body.action).toBe("create");
+    expect(body.meetingSourceIds).toEqual([items[0]._id.$oid, items[2]._id.$oid]);
     expect(body.object.isConversation).toBe(true);
     expect(body.object.timeRanges).toHaveLength(2);
     expect(body.object.summaries[0].text).toBe("Shared recap");
