@@ -104,6 +104,34 @@ export function buildTranscribedChunkQuery(sequence: any) {
   return { transcription_sequence_id: sequence._id };
 }
 
+// Keep the claim until the dependent chunk write succeeds. If it fails,
+// the normal error path can still release this sequence for recovery.
+export async function completeEmptySequence(
+  mongo: (input: any) => Promise<any>,
+  sequence: any,
+  owner: { _id: unknown; state: string; processedByJobId: string },
+) {
+  await mongo({
+    action: "updateMany",
+    collection: "audio_chunks",
+    query: buildTranscribedChunkQuery(sequence),
+    update: { $set: { transcribed_at: new Date() } },
+  });
+
+  const terminal = await mongo({
+    action: "updateOne",
+    collection: "transcription_sequences",
+    query: owner,
+    update: {
+      $set: { state: "empty", updatedAt: new Date() },
+      $unset: { processedByJobId: "", error: "" },
+    },
+  });
+  if (terminal?.matchedCount !== 1) {
+    throw new Error("Lost sequence claim");
+  }
+}
+
 const capability: JobCapability = {
   name: "transcription",
   inputSchema: z.toJSONSchema(schema, { io: "input" }),
@@ -172,7 +200,9 @@ const capability: JobCapability = {
       const deadline = model
         ? Math.min(batchEnd - 30_000, Date.now() + fileRequestLimit(model))
         : batchEnd - 30_000;
-      if (deadline <= Date.now()) throw new Error("No time left for file ASR");
+      if ((model ? deadline : batchEnd) <= Date.now()) {
+        throw new Error("No time left for transcription");
+      }
       return callResource("transcription", {
         ...input,
         transportDeadline: deadline,
@@ -393,29 +423,7 @@ const capability: JobCapability = {
             stage: "empty_result",
             sequenceStart: sequence.start?.toISOString?.() || sequence.start,
           });
-          // No speech detected after filtering
-          const terminal = await mongo({
-            action: "updateOne",
-            collection: "transcription_sequences",
-            query: owner,
-            update: {
-              $set: { state: "empty", updatedAt: new Date() },
-              $unset: { processedByJobId: "", error: "" },
-            },
-          });
-          if (terminal?.matchedCount !== 1) {
-            throw new Error("Lost sequence claim");
-          }
-
-          // Empty is a successful terminal STT outcome. Mark the chunks owned
-          // by this sequence as processed so pipeline health and reconciliation
-          // do not report them as permanently pending.
-          await mongo({
-            action: "updateMany",
-            collection: "audio_chunks",
-            query: buildTranscribedChunkQuery(sequence),
-            update: { $set: { transcribed_at: new Date() } },
-          });
+          await completeEmptySequence(mongo, sequence, owner);
 
           return {
             status: "success",
@@ -645,6 +653,8 @@ const capability: JobCapability = {
         prefetch: { state: "not_started" },
       });
 
+      const photon = fileRequestLimit(providerModel ?? "") === 540_000;
+      const nextBudget = (photon ? 450_000 : 15_000) + 30_000;
       while (sequence && processed < batchSize) {
         let prefetchedSequence: any;
         let prefetchedAudio: Promise<PreparedAudio> | undefined;
@@ -652,6 +662,7 @@ const capability: JobCapability = {
 
         const prefetchNext = () => {
           if (prefetchPromise || processed + 1 >= batchSize) return;
+          if (photon && batchEnd - Date.now() < nextBudget) return;
           prefetchPromise = (async () => {
             const prefetchStartedAt = Date.now();
             await updateProgress({
@@ -750,10 +761,7 @@ const capability: JobCapability = {
 
         // Defer the next request to a fresh batch if the previous call used
         // its time. In particular, do not start Photon with a short FIFO budget.
-        const minimum = fileRequestLimit(providerModel ?? "") === 540_000
-          ? 450_000
-          : 15_000;
-        if (prefetchedSequence && batchEnd - Date.now() < minimum + 30_000) {
+        if (prefetchedSequence && batchEnd - Date.now() < nextBudget) {
           await releasePrefetch(prefetchedSequence);
           break;
         }

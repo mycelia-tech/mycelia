@@ -1,4 +1,5 @@
 import {
+  checkFileRoute,
   checkReportedModel,
   remainingFileBudget,
   sendFileAudio,
@@ -220,4 +221,14 @@ Deno.test("file ASR accepts omitted model metadata but rejects conflicting IDs",
   checkReportedModel(id, "models/" + id, id);
   assert.throws(() => checkReportedModel(id, "other", id));
   assert.throws(() => checkReportedModel(id, id, "other"));
+});
+
+Deno.test("profile edits cannot silently move a pinned job between transports", () => {
+  const photon = "moondream/parakeet-ultra";
+  assert.throws(() => checkFileRoute("whisper", photon));
+  assert.throws(() => checkFileRoute(photon, "whisper"));
+  assert.throws(() => checkFileRoute(route.model, photon));
+  checkFileRoute(photon, photon);
+  checkFileRoute(route.model);
+  checkFileRoute("whisper", "whisper-1");
 });

@@ -5,6 +5,7 @@ import transcription, {
   aggregateBatchTranscriptionResult,
   buildTranscribedChunkQuery,
   buildTranscriptionSequenceClaimQuery,
+  completeEmptySequence,
 } from "./transcription.ts";
 
 Deno.test("VAD-confirmed short replies survive postprocessing", () => {
@@ -152,4 +153,27 @@ Deno.test("terminal transcription marks only chunks owned by its sequence", () =
   expect(buildTranscribedChunkQuery({ _id: id })).toEqual({
     transcription_sequence_id: id,
   });
+});
+
+Deno.test("empty sequences remain owned if marking chunks fails", async () => {
+  const owner = { _id: "sequence", state: "processing", processedByJobId: "job" };
+  const calls: string[] = [];
+  const failure = new Error("write failed");
+  let caught: unknown;
+  try {
+    await completeEmptySequence((input) => {
+      calls.push(input.collection);
+      return Promise.reject(failure);
+    }, owner, owner);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(failure);
+  expect(calls).toEqual(["audio_chunks"]);
+  await completeEmptySequence((input) => {
+    calls.push(input.collection);
+    if (input.action === "updateOne") expect(input.query).toEqual(owner);
+    return Promise.resolve({ matchedCount: 1 });
+  }, owner, owner);
+  expect(calls.slice(1)).toEqual(["audio_chunks", "transcription_sequences"]);
 });

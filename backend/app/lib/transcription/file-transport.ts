@@ -201,3 +201,12 @@ export function supportsFileTransport(model: string | undefined) {
   return model === "gigaam-v4-rnnt" || model === "moondream/parakeet-ultra" ||
     model === "nvidia/parakeet-tdt-0.6b-v3";
 }
+
+// An already queued job can outlive an edit to its pinned profile. Check
+// both directions before choosing either HTTP transport.
+export function checkFileRoute(configured: string, requested?: string) {
+  if (
+    requested && requested !== configured &&
+    (supportsFileTransport(configured) || supportsFileTransport(requested))
+  ) throw new Error("File ASR route mismatch");
+}

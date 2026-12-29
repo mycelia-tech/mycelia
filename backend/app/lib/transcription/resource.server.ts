@@ -1,4 +1,4 @@
-import { checkReportedModel, listedModels, remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
+import { checkFileRoute, checkReportedModel, listedModels, remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
 import { z } from "zod";
 import { Buffer } from "node:buffer";
 import { Resource } from "@/lib/auth/resources.ts";
@@ -400,6 +400,7 @@ export class TranscriptionResource
           if (input.prompt) {
             formData.append("prompt", input.prompt);
           }
+          checkFileRoute(provider.model, input.model);
           formData.append("model", input.model || provider.model || "whisper");
 
           const fileRoute = supportsFileTransport(provider.model);

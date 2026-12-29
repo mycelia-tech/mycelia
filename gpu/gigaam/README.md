@@ -8,8 +8,10 @@ languages automatically and returns no detected language label.
 
 Use mono PCM16 WAV or lossless FLAC at 16 kHz, up to one hour per request. The service splits
 at pauses, caps inference windows at 30 seconds and returns segment and word
-times in seconds. Only one request runs at a time. A request waiting longer
-than 90 seconds gets HTTP 429. Allow room for the resident model alongside
+times in seconds. One request runs inference at a time. A second request
+can wait up to 90 seconds for the GPU before receiving HTTP 429. While
+both requests are in flight, further uploads receive HTTP 429 immediately.
+Allow room for the resident model alongside
 other GPU workloads. Audio stays in memory or the container's temporary
 filesystem. The API provides file ASR only. Keep live preview and speaker
 separation configured separately.
