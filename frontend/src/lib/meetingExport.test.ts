@@ -34,6 +34,16 @@ describe("Meeting export", () => {
     expect(savedRecaps([saved], times)).toBe("Meeting\nSelected only");
     expect(savedRecaps([saved], [times[1]])).toBe("");
   });
+  it("keeps full recaps without internal links or recording markup", () => {
+    const detail = "Two weeks. ".repeat(70).trim();
+    const text = "## Tasks\n- [ ] Send **draft**. [00:35](/transcript?start=35&end=40)\n" + detail;
+    const expected = "Meeting\nTasks\n- Send draft.\n" + detail;
+    expect(savedRecaps([{ ...item, summaries: [{ text, exportRanges: times }] }], times)).toBe(expected);
+    expect(savedRecaps([{
+      ...item, timeRanges: item.timeRanges.slice(0, 1), summaries: [{ text }],
+    }], times)).toBe(expected);
+  });
+
   it("uses the starred summary and checks coverage metadata", () => {
     const single = {
       ...item,

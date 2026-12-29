@@ -4,7 +4,7 @@ import type { Job } from "bullmq";
 import { EJSON } from "bson";
 import { z } from "zod";
 import type { JobData } from "@/lib/jobs/types.ts";
-import {
+import capability, {
   buildSummarizationPendingQuery,
   buildSummarySourceRefs,
   getSummarizationRetryDelayMs,
@@ -558,6 +558,9 @@ Deno.test("an isolated language edit reuses the route and counts usage without r
     const data = schema.parse({ type: "summarization", start, end });
     const result = await use({ id: "test", data } as unknown as Job<JobData>);
     expect(result.success).toBe(true);
+    expect(result.translationInference).toBeDefined();
+    expect(z.fromJSONSchema(capability.outputSchema).safeParse(result).success)
+      .toBe(true);
     expect(calls).toBe(2);
   }
 });

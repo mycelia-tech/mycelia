@@ -1709,6 +1709,9 @@ Optional `recordingNotes` are limited to 4,000 characters and one recording or
 range. Entering notes requests inference even on short clips. They are stored
 with the job and summary, separate from the system prompt. Batch jobs never
 inherit them. Manual regeneration appends a version and keeps previous stars.
+The page applies pending star changes to the latest history by job ID or
+legacy timestamp. MongoDB checks the version when writing the summaries
+array. A conflicting edit must refresh the object before saving again.
 
 Extraction and summarization triggers run every five minutes. Source failures
 are retained and retried with bounded exponential backoff:

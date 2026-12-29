@@ -1441,6 +1441,7 @@ const capability: JobCapability = {
     skips: z.array(z.string()).optional().describe(
       "Benign per-conversation skips (already summarized or claimed).",
     ),
+    translationInference: z.record(z.string(), z.unknown()).optional(),
     inference: z.record(z.string(), z.unknown()).optional().describe(
       "Compact LLM routing summary: provider and model that served this job.",
     ),

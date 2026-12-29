@@ -69,6 +69,7 @@ export function SummarySection({ object, summaryJobId, onSummaryClick, onStarSum
   const [isCompareOpen, setIsCompareOpen] = useState(false);
   const [queuedId, setQueuedId] = useState<string>();
   const [generatedId, setGeneratedId] = useState<string>();
+  const [chosenIndex, setCurrentIndex] = useState<number>();
   const objectId = object._id?.toString();
   const queryClient = useQueryClient();
   const job = useQuery({
@@ -83,6 +84,7 @@ export function SummarySection({ object, summaryJobId, onSummaryClick, onStarSum
   useEffect(() => {
     if (!queuedId || !objectId) return;
     if (job.data === "completed") {
+      setCurrentIndex(undefined);
       setGeneratedId(queuedId);
       void queryClient.invalidateQueries({ queryKey: objectKeys.detail(objectId) });
     } else if (job.isError || job.data === "failed" || job.data === "cancelled") {
@@ -95,42 +97,21 @@ export function SummarySection({ object, summaryJobId, onSummaryClick, onStarSum
   const hasSummaries = summaries.length > 0;
   const hasMultipleSummaries = summaries.length > 1;
 
-  // Find starred summary index, or default to latest (last)
-  const getDefaultIndex = () => {
-    if (!hasSummaries) return 0;
-    const starredIndex = summaries.findIndex((s) => s.starred);
-    return starredIndex !== -1 ? starredIndex : summaries.length - 1;
-  };
-
-  const [currentIndex, setCurrentIndex] = useState(getDefaultIndex);
-  const currentSummary = hasSummaries ? summaries[currentIndex] : null;
+  // A manual selection wins over the initial job link on later cache refreshes.
+  const preferredId = generatedId ?? summaryJobId;
+  const linked = preferredId ? summaries.findIndex((s) => s.jobId === preferredId) : -1;
+  const starred = summaries.findIndex((s) => s.starred);
+  const currentIndex = chosenIndex !== undefined && summaries[chosenIndex] ? chosenIndex
+    : linked >= 0 ? linked : starred >= 0 ? starred : Math.max(0, summaries.length - 1);
+  const currentSummary = summaries[currentIndex];
 
   // The job dialog accepts only one range. Multi-clip recaps use Export meeting.
   const canGenerateSummary = object.isConversation && object.timeRanges?.length === 1 &&
     object.timeRanges[0]?.start &&
     object.timeRanges?.[0]?.end;
 
-  // Reset to starred or latest summary when summaries array changes
-  useEffect(() => {
-    const preferredId = generatedId ?? summaryJobId;
-    if (preferredId) {
-      const linkedIndex = summaries.findIndex((summary) => summary.jobId === preferredId);
-      if (linkedIndex !== -1) {
-        setCurrentIndex(linkedIndex);
-        return;
-      }
-    }
-    const starredIndex = summaries.findIndex((s) => s.starred);
-    setCurrentIndex(starredIndex !== -1 ? starredIndex : (summaries.length > 0 ? summaries.length - 1 : 0));
-  }, [summaries.length, summaries, summaryJobId, generatedId]);
-
-  const goToPrevious = () => {
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : summaries.length - 1));
-  };
-
-  const goToNext = () => {
-    setCurrentIndex((prev) => (prev < summaries.length - 1 ? prev + 1 : 0));
-  };
+  const goToPrevious = () => setCurrentIndex(currentIndex > 0 ? currentIndex - 1 : summaries.length - 1);
+  const goToNext = () => setCurrentIndex((currentIndex + 1) % summaries.length);
 
   return (
     <div className="min-w-0 border rounded-lg p-4 bg-muted/30 min-h-[400px] max-h-[800px] flex flex-col">

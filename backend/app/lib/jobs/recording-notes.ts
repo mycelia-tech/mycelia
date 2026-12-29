@@ -77,7 +77,13 @@ export function linkRecordingSources(
   speech: Speech[],
   start: Date,
 ) {
-  return text.replace(/\[S(\d+)\](?:\([^()\n]*\))?/gi, (_, id) => {
+  // Some models group the IDs inside one pair of brackets.
+  const normalized = text.replace(
+    /\[(S\d+(?:[ \t]*,[ \t]*S\d+)+)\](?:\([^()\n]*\))?/gi,
+    (_, group: string) =>
+      group.split(",").map((id) => "[" + id.trim() + "]").join(" "),
+  );
+  return normalized.replace(/\[S(\d+)\](?:\([^()\n]*\))?/gi, (_, id) => {
     const line = speech[Number(id) - 1];
     if (!line) return "";
     const seconds = Math.floor((line.start - start.getTime()) / 1000);

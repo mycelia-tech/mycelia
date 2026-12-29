@@ -6,7 +6,23 @@ import {
   normalizeSummaryHistoryResult,
   normalizeSummaryTaskResult,
   summaryPreview,
+  applySummaryStar,
+  summaryStarChange,
 } from "./summaryHistory";
+
+it("applies a pending star to the latest versions without replacing their text", () => {
+  const old = { jobId: "old", date: new Date(1), text: "Draft" };
+  const next = { jobId: "new", date: new Date(2), text: "New", starred: true };
+  const change = summaryStarChange(old);
+  const updated = { ...old, text: "Edited" };
+  expect(applySummaryStar([next, updated], change)).toEqual([
+    { ...next, starred: false }, { ...updated, starred: true },
+  ]);
+  expect(applySummaryStar([next], change)).toBeUndefined();
+  const legacy = { date: new Date(1), starred: true };
+  expect(applySummaryStar([legacy, next], summaryStarChange(legacy))?.[0].starred).toBe(false);
+  expect(applySummaryStar([legacy, legacy], summaryStarChange(legacy))).toBeUndefined();
+});
 
 describe("summary history aggregation", () => {
   it("previews summary prose without participant lists or markdown markers", () => {

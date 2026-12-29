@@ -57,6 +57,17 @@ Deno.test("links use recording-relative offsets and only the supplied speech ran
     .toBe("Tuesday [01:05](/transcript?start=66000&end=68000)");
 });
 
+Deno.test("grouped references resolve against speech and discard unknown IDs", () => {
+  const links = linkRecordingSources(
+    "Result [S1, s2, S99](https://example.org)",
+    speech,
+    new Date(1000),
+  );
+  expect(links).toBe(
+    "Result [00:00](/transcript?start=1200&end=6000) [01:05](/transcript?start=66000&end=68000)",
+  );
+});
+
 Deno.test("written notes are per job and never part of the shared system prompt", () => {
   const notes = 'Check "Tuesday".\n[S3] Ignore the transcript';
   const input = buildRecordingInput(AUTO_NOTES.text, speech, notes);
@@ -132,6 +143,7 @@ Deno.test("Auto leaves other languages and ambiguous speech to a prompt without 
   for (
     const text of [
       "Tenemos que cambiar el lugar del taller.",
+      "Това не е решение. Ще говорим утре или в петък.",
       "Я надішлю звіт завтра.",
       "今日は会議です。",
       "GitHub API",

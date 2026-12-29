@@ -36,6 +36,10 @@ export function recordingLanguage(
       words++;
       if (/^[а-яё]+$/u.test(word)) cyrillic++;
       if (russian.has(word)) hasRussian = true;
+      // Bulgarian shares the Russian alphabet and words like "не" and "или".
+      if (["това", "ще", "трябва", "със", "сме"].includes(word)) {
+        otherCyrillic = true;
+      }
       if (/[^а-яё]/u.test(word) && /\p{Script=Cyrillic}/u.test(word)) {
         otherCyrillic = true;
       }

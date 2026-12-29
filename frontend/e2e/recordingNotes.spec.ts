@@ -35,18 +35,26 @@ test("regenerate a recording with notes and open a transcript citation", async (
     recordingNotes: "Проверить даты",
   };
   let generated = false;
+  let saved = false;
   await page.route(BASE_URL + "/api/resource/*", async (route) => {
     const body = route.request().postDataJSON();
     const resource = route.request().url().split("/").at(-1);
     const send = (json: unknown) => route.fulfill({ json });
-    if (resource === "objects" && body.action === "get") {
+    if (resource === "objects" && body.action === "update") {
+      expect(body.version).toBe(3);
+      expect(body.field).toBe("summaries");
+      expect(body.value.map((s: { text: string }) => s.text)).toEqual([old.text, next.text]);
+      expect(body.value[0].starred).toBe(false);
+      saved = true;
+    }
+    if (resource === "objects" && ["get", "update"].includes(body.action)) {
       return send({
         _id: { $oid: id },
         name: "Оплата и релиз",
         isConversation: true,
-        version: 2,
+        version: saved ? 4 : generated ? 3 : 2,
         timeRanges: [{ start: date(), end: date(90000) }],
-        summaries: generated ? [old, next] : [old],
+        summaries: generated ? [{ ...old, starred: !saved }, next] : [old],
         createdAt: date(),
         updatedAt: date(),
       });
@@ -118,6 +126,8 @@ test("regenerate a recording with notes and open a transcript citation", async (
     return route.fallback();
   });
   await page.goto("/objects/" + id);
+  await page.getByRole("switch", { name: "Autosave" }).click();
+  await page.getByRole("button", { name: "Unstar summary" }).click();
   await page.getByRole("button", { name: "Regenerate" }).click();
   await expect(page.getByRole("combobox", { name: "Prompt Template" }))
     .toHaveText(prompt.name);
@@ -144,7 +154,13 @@ test("regenerate a recording with notes and open a transcript citation", async (
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByRole("button", { name: "Copy Markdown" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
-  await page.goto(await citation.getAttribute("href") as string);
+  const href = await citation.getAttribute("href");
+  await page.getByRole("button", { name: "Previous summary" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => saved).toBe(true);
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(page.getByText(old.text, { exact: true }).first()).toBeVisible();
+  await page.goto(href as string);
   await expect(
     page.getByText("Договорились о релизе в пятницу.", { exact: false }),
   ).toBeVisible();

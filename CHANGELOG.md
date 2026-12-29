@@ -6,18 +6,20 @@
 
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
 - Open a timestamp to check a point against the current transcript. The model chooses the supporting lines, so verify important decisions and deadlines before acting on them.
-- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. For conversations with several clips, use **Export meeting**.
+- Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. For conversations with several clips, use **Export meeting**. Text recaps omit internal transcript links from saved notes.
 - **Copy Markdown** and **Download .md** include the title, selected summary and transcript links. The export omits the separate notes field and other versions. Check the generated text before sharing it. The links include your server address and require access to Mycelia.
 
 ### Language and model behavior
 
-- Auto uses speech to choose the language of the note and title. It corrects mismatched English and Russian task and question headings. Short or multilingual recordings can still be misclassified.
+- Auto uses speech to choose the language of the note and title. It corrects mismatched English and Russian task and question headings. Short recordings, mixed speech and languages that share an alphabet can still be misclassified.
 - Optional notes go to the configured model with the transcript, even for short clips, and are saved with the job and summary. The provider can be a cloud service. For stray words, Auto may send one additional request with short excerpts of the generated note to the same model and provider profile.
 - Summarization still defaults to reasoning off. If reasoning exhausts the output budget before the model answers, the error now suggests turning it off.
 
 ### Upgrade
 
 This is a source-only prerelease. Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together. Let the backend run migrations `0099`, `0102` and `0103`. They add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
+
+For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0103`, `0102`, `0099`) if they are the last three applied. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
 
 [Full comparison](https://github.com/mycelia-tech/mycelia/compare/v2026.12.27-rc.1...v2026.12.30-rc.3)
 

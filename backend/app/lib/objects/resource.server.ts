@@ -1363,10 +1363,14 @@ export class ObjectsResource
           updateDoc.$set._entityTypingPending = deriveEntityTypingPending(next);
         }
 
-        await mongo({
+        // A regeneration and a star edit can read the same version. Check it
+        // again at the write so neither can silently replace newer history.
+        const write = await mongo({
           action: "updateOne",
           collection: "objects",
-          query: { _id: objectId },
+          query: input.field === "summaries"
+            ? { _id: objectId, version: current.version ?? null }
+            : { _id: objectId },
           update: updateDoc,
         });
 
@@ -1379,6 +1383,15 @@ export class ObjectsResource
         if (!result) {
           const error: any = new Error("Update failed");
           error.code = 500;
+          throw error;
+        }
+
+        if (input.field === "summaries" && write.matchedCount === 0) {
+          const error: any = new Error("Object was modified by another user");
+          error.code = 409;
+          error.current = result.version ?? 0;
+          error.expected = input.version;
+          error.latestObject = result;
           throw error;
         }
 

@@ -1,3 +1,31 @@
+type StarTarget = { jobId?: string; date: Date | string; starred?: boolean };
+
+export function summaryStarChange(summary: StarTarget) {
+  return {
+    jobId: summary.jobId,
+    date: +new Date(summary.date),
+    starred: !summary.starred,
+  };
+}
+
+export function applySummaryStar<T extends StarTarget>(
+  history: T[] | undefined,
+  change: ReturnType<typeof summaryStarChange>,
+): T[] | undefined {
+  if (!history) return;
+  // Legacy versions predate job IDs. Never guess if the identity is ambiguous.
+  const matches = history.filter((item) =>
+    change.jobId
+      ? item.jobId === change.jobId
+      : !item.jobId && +new Date(item.date) === change.date
+  );
+  if (matches.length !== 1) return;
+  return history.map((item) => ({
+    ...item,
+    starred: item === matches[0] && change.starred,
+  }));
+}
+
 export type SummaryHistoryFilters = {
   start?: string;
   end?: string;
