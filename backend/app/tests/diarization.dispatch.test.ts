@@ -83,6 +83,46 @@ Deno.test(
 );
 
 Deno.test(
+  "refill skips a campaign whose only recording already has a lease",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }: { db: Db }) => {
+    await createIndexes(db);
+    const mongo = getMongoResource(admin);
+    const fresh = chunk(new ObjectId(), 1);
+    const older = chunk(new ObjectId(), 0);
+    await db.collection("audio_chunks").insertMany([fresh, older]);
+    const select = (previousJobData?: Record<string, unknown>) =>
+      diarization.getTriggerJobData!({}, "pool-refill", { mongo, previousJobData });
+    const first = await select();
+    expect(await select(first)).toEqual(first);
+    const campaigns = db.collection("diarization_campaigns");
+    await campaigns.insertMany([fresh, older].map(({ start }, index) => ({
+      mode: "missing",
+      campaignId: index ? "older" : "fresh",
+      range: { start, end: start },
+      updatedAt: start,
+      status: "running",
+    })));
+    const selected = await select();
+    expect(selected.campaignId).toBe("fresh");
+    const lease = await reserveRecording(
+      mongo, { ...archive, ...selected }, "first", "queued", 2,
+    );
+    expect(lease?.originalId).toEqual(fresh.original_id);
+    expect(await diarization.hasPendingWork!({ mongo, reason: "startup" })).toBe(true);
+    const next = await select(selected);
+    expect(next.campaignId).toBe("older");
+    const second = await reserveRecording(
+      mongo, { ...archive, ...next }, "second", "queued", 2,
+    );
+    expect(second?.originalId).toEqual(older.original_id);
+    expect(await diarization.hasPendingWork!({ mongo, reason: "startup" })).toBe(false);
+    expect(await campaigns.countDocuments({ status: "running" })).toBe(2);
+    await releaseRecording(mongo, lease!);
+    expect((await select()).campaignId).toBe("fresh");
+  }),
+);
+
+Deno.test(
   "failed enqueue frees the recording and delayed dispatch rechecks expired work",
   withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }: { db: Db }) => {
     await createIndexes(db);

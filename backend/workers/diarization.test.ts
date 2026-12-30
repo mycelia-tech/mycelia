@@ -155,6 +155,7 @@ Deno.test("the selected campaign has ready speech even if a newer range is waiti
   ];
   const mongo = async (request: any) => {
     if (request.collection === "diarization_campaigns") return campaigns;
+    if (request.collection === "diarization_recording_leases") return [];
     const readyOnly = request.query.processing_by === null;
     return !readyOnly || +request.query.start?.$gte === 1000 ? [{ _id: "chunk" }] : [];
   };

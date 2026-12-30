@@ -27,11 +27,7 @@ export class NetworkJobCapability<
   maxConcurrency?: number;
   allowedHosts?: string[];
   hasPendingWork?: JobCapability["hasPendingWork"];
-  getTriggerJobData?: (
-    payload: unknown,
-    reason: string,
-    context: { mongo: (input: any) => Promise<any> },
-  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  getTriggerJobData?: JobCapability["getTriggerJobData"];
 
   constructor(options: {
     name: string;
@@ -42,11 +38,7 @@ export class NetworkJobCapability<
     maxConcurrency?: number;
     allowedHosts?: string[];
     hasPendingWork?: JobCapability["hasPendingWork"];
-    getTriggerJobData?: (
-      payload: unknown,
-      reason: string,
-      context: { mongo: (input: any) => Promise<any> },
-    ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    getTriggerJobData?: JobCapability["getTriggerJobData"];
   }) {
     this.name = options.name;
     this.schema = options.schema;

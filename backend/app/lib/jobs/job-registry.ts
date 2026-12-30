@@ -51,7 +51,11 @@ export interface JobCapability<T = Job<JobData>>
   getTriggerJobData?: (
     payload: unknown,
     reason: string,
-    context: { mongo: (input: any) => Promise<any> },
+    context: {
+      mongo: (input: any) => Promise<any>;
+      /** First selection in this refill, before taking any recording leases. */
+      previousJobData?: Record<string, unknown>;
+    },
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   maxConcurrency?: number;
   /** Extra `host:port` entries appended to the job subprocess --allow-net. */

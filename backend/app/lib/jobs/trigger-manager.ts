@@ -33,8 +33,12 @@ export async function buildTriggeredJobData(
   payload: unknown,
   reason: string,
   mongo: (input: any) => Promise<any>,
+  previousJobData?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  return await capability.getTriggerJobData?.(payload, reason, { mongo }) ?? {
+  return await capability.getTriggerJobData?.(payload, reason, {
+    mongo,
+    previousJobData,
+  }) ?? {
     type: capability.manifest.name,
   };
 }
@@ -469,10 +473,18 @@ export class TriggerManager {
       let enqueued = 0;
       for (let index = 0; index < freeSlots; index += 1) {
         try {
-          const job = await enqueueJob(
-            triggeredJobData as any,
-            enqueueOptions,
-          );
+          // A queued lease can exhaust a campaign even before Python
+          // claims its first chunk. Re-evaluate the next independent slot.
+          const selection = diarizatorRuntime && index > 0
+            ? await buildTriggeredJobData(
+              implementation,
+              payload,
+              reason,
+              mongo,
+              triggeredJobData,
+            )
+            : triggeredJobData;
+          const job = await enqueueJob(selection as any, enqueueOptions);
           enqueued += 1;
           if (
             reservedIdentityJobId && String(job.id) !== reservedIdentityJobId

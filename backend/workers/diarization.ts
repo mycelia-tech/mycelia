@@ -106,12 +106,24 @@ async function findReadyCampaign(
   campaigns: Record<string, any>[],
   known = new Map<string, boolean>(),
 ) {
+  // A lease covers the whole recording, including unclaimed chunks.
+  // Only admission needs this exclusion. A leased campaign is still open.
+  const leases = campaigns.length > 1
+    ? await mongo({
+      action: "find",
+      collection: "diarization_recording_leases",
+      query: { expiresAt: { $gt: new Date() } },
+      options: { projection: { _id: 1 }, maxTimeMS: 2_000 },
+    }) as { _id: unknown }[]
+    : [];
+  const busy = leases.map((lease) => lease._id);
   for (const candidate of campaigns) {
-    const ready = known.get(candidate.campaignId) ?? await findPendingChunk(
-      mongo,
-      campaignChunkQuery(candidate, { readyOnly: true }),
-    );
-    if (ready) return candidate;
+    const ready = known.get(candidate.campaignId);
+    if (ready === false) continue;
+    if (ready && !busy.length) return candidate;
+    const query = campaignChunkQuery(candidate, { readyOnly: true });
+    if (busy.length) query.original_id = { $type: "objectId", $nin: busy };
+    if (await findPendingChunk(mongo, query)) return candidate;
   }
 }
 
@@ -255,7 +267,7 @@ export default new NetworkJobCapability({
       }),
     );
   },
-  getTriggerJobData: async (_payload, _reason, { mongo }) => {
+  getTriggerJobData: async (_payload, _reason, { mongo, previousJobData }) => {
     const open = await findOpenHistoricalCampaigns(mongo);
     const campaign = open.length > 1
       ? await findReadyCampaign(mongo, open) ?? open[0]
@@ -269,6 +281,9 @@ export default new NetworkJobCapability({
         ...(campaign.range?.end ? { end: campaign.range.end } : {}),
       };
     }
+    // Until Python persists the new campaign, all slots share its range
+    // and ID. Re-evaluation must not create parallel campaigns for it.
+    if (previousJobData) return previousJobData;
     const now = new Date();
     const oldest = (await mongo({
       action: "find",
