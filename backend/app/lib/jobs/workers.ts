@@ -105,9 +105,12 @@ export async function startWorkers() {
       jobType,
       config?.workers?.[jobType]?.concurrency,
     );
-    if (jobType === "histRecalculation") {
-      // Manual campaigns and automatic day updates also serialize across
-      // backend processes, not only within this process's Worker instance.
+    if (
+      jobType === "histRecalculation" ||
+      jobType === "transcription_sequence_creator"
+    ) {
+      // Serialize timeline campaigns and sequence creation across backends.
+      // A second creator must not read the same unassigned speech chunks.
       await getQueue(jobType).setGlobalConcurrency(1);
     }
     const worker = createWorker(jobType, processJob, concurrency);

@@ -172,19 +172,38 @@ async function persistSequence(
 ): Promise<number> {
   // Chunks are in reverse chronological order, reverse to get chronological
   const chunksInOrder = [...seq.chunks].reverse();
-  let fromIndex = chunksInOrder[0].index;
-  const toIndex = chunksInOrder[chunksInOrder.length - 1].index;
-  let chunkCount = chunksInOrder.length;
-  let start = chunksInOrder[0].start;
-
-  // SPECIAL CASE: Single chunk sequence with index > 0
-  // Include previous chunk as context/neighbor
-  const isSingleChunkWithNeighbor = chunkCount === 1 && fromIndex > 0;
-  if (isSingleChunkWithNeighbor) {
-    fromIndex--;
-    chunkCount++;
-    // Estimate start time for N-1 (10s chunk duration)
-    start = new Date(new Date(start).getTime() - 10000);
+  const first = chunksInOrder[0];
+  if (chunksInOrder.length === 1 && first.index > 0) {
+    // ASR reads every chunk in the inclusive index range. A speech chunk
+    // arriving later must not replay its predecessor from an earlier job.
+    const neighbors = await mongo({
+      action: "find",
+      collection: "audio_chunks",
+      query: { original_id: seq.originalId, index: first.index - 1 },
+      options: {
+        limit: 2,
+        projection: {
+          _id: 1,
+          index: 1,
+          start: 1,
+          "vad.has_speech": 1,
+          "vad.error": 1,
+          processing_by: 1,
+          transcribed_at: 1,
+          transcription_sequence_id: 1,
+        },
+      },
+    });
+    const previous = neighbors[0];
+    if (
+      neighbors.length === 1 && previous.vad?.has_speech === false &&
+      previous.vad.error == null && previous.processing_by == null &&
+      previous.transcribed_at == null &&
+      !("transcription_sequence_id" in previous) && previous.start != null
+    ) {
+      const gap = +new Date(first.start) - +new Date(previous.start);
+      if (gap > 0 && gap <= MAX_GAP_MS) chunksInOrder.unshift(previous);
+    }
   }
 
   const sequenceId = new ObjectId();
@@ -196,10 +215,10 @@ async function persistSequence(
     doc: {
       _id: sequenceId,
       original_id: seq.originalId,
-      fromIndex,
-      toIndex,
-      chunk_count: chunkCount,
-      start,
+      fromIndex: chunksInOrder[0].index,
+      toIndex: chunksInOrder[chunksInOrder.length - 1].index,
+      chunk_count: chunksInOrder.length,
+      start: chunksInOrder[0].start,
       end: chunksInOrder[chunksInOrder.length - 1].start,
       state: "ready",
       createdAt: new Date(),
@@ -208,43 +227,18 @@ async function persistSequence(
     },
   });
 
-  // Update chunks with sequence ID
-  // For partial sequences: exclude the overlap chunk (last added)
-  const chunksToUpdate = seq.isPartial
-    ? seq.chunks.slice(0, -1) // All but the last added (the overlap)
-    : seq.chunks;
-
-  if (chunksToUpdate.length > 0) {
-    const idsToUpdate = chunksToUpdate.map((c) => c._id);
-    const query: any = isSingleChunkWithNeighbor
-      ? {
-        $or: [
-          { _id: { $in: idsToUpdate } },
-          {
-            original_id: seq.originalId,
-            index: fromIndex,
-            transcription_sequence_id: { $exists: false },
-          },
-        ],
-      }
-      : {
-        _id: { $in: idsToUpdate },
-      };
-
-    await mongo({
-      action: "updateMany",
-      collection: "audio_chunks",
-      query,
-      update: {
-        $set: { transcription_sequence_id: sequenceId },
-      },
-    });
-    return isSingleChunkWithNeighbor
-      ? chunksToUpdate.length + 1
-      : chunksToUpdate.length;
-  }
-
-  return 0;
+  // The earliest chunk of a partial sequence belongs to its continuation.
+  const owned = seq.isPartial ? chunksInOrder.slice(1) : chunksInOrder;
+  const result = await mongo({
+    action: "updateMany",
+    collection: "audio_chunks",
+    query: {
+      _id: { $in: owned.map((chunk) => chunk._id) },
+      transcription_sequence_id: { $exists: false },
+    },
+    update: { $set: { transcription_sequence_id: sequenceId } },
+  });
+  return result.modifiedCount;
 }
 
 const capability: JobCapability = {

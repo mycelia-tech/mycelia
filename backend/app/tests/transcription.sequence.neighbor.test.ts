@@ -5,6 +5,7 @@ import { expect } from "@std/expect";
 import { withFixtures } from "@/tests/fixtures.server.ts";
 import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { ObjectId } from "bson";
+import type { Db } from "mongodb";
 import transcription_sequence_creator from "#/workers/transcription_sequence_creator.ts";
 
 Deno.test(
@@ -23,6 +24,7 @@ Deno.test(
 
     const originalId = new ObjectId();
 
+    const chunk4Start = new Date();
     // Insert chunk 4 (NO SPEECH)
     await mongoResource({
       action: "insertOne",
@@ -31,7 +33,7 @@ Deno.test(
         _id: new ObjectId(),
         original_id: originalId,
         index: 4,
-        start: new Date(Date.now()),
+        start: chunk4Start,
         vad: { has_speech: false },
         data: new Uint8Array([0]),
       },
@@ -39,7 +41,7 @@ Deno.test(
 
     // Insert chunk 5 (HAS SPEECH)
     const chunk5Id = new ObjectId();
-    const chunk5Start = new Date(Date.now() + 10000);
+    const chunk5Start = new Date(chunk4Start.getTime() + 9800);
     await mongoResource({
       action: "insertOne",
       collection: "audio_chunks",
@@ -66,9 +68,8 @@ Deno.test(
     expect(sequences[0].toIndex).toBe(5);
     expect(sequences[0].chunk_count).toBe(2);
     
-    // Start time should be estimated (chunk5Start - 10s)
-    const expectedStart = new Date(chunk5Start.getTime() - 10000);
-    expect(sequences[0].start.getTime()).toBe(expectedStart.getTime());
+    // The actual neighbor start is the origin for ASR timestamps.
+    expect(sequences[0].start.getTime()).toBe(chunk4Start.getTime());
 
     // Both chunks should be marked with sequence ID
     const markedChunks = await db.collection("audio_chunks")
@@ -126,3 +127,65 @@ Deno.test(
   }),
 );
 
+Deno.test(
+  "Sequence Creator - incremental VAD updates never replay earlier speech",
+  withFixtures(["Admin", "Mongo", "Migrations", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+    const original_id = new ObjectId();
+    const chunks = db.collection("audio_chunks");
+    const arrive = async (...indices: number[]) => {
+      await chunks.insertMany(indices.map((index) => ({
+        original_id,
+        index,
+        start: new Date(index * 10000),
+        vad: { has_speech: true },
+      })));
+      const result = await transcription_sequence_creator.use({
+        data: { type: "transcription_sequence_creator" },
+        updateProgress: async () => {},
+      } as any);
+      expect(result.processed).toBe(indices.length);
+    };
+
+    await arrive(0, 1);
+    await arrive(2);
+    await arrive(3);
+    const sequences = await db.collection("transcription_sequences")
+      .find({ original_id }).sort({ fromIndex: 1 }).toArray();
+    expect(sequences.map((s) => [s.fromIndex, s.toIndex, s.chunk_count]))
+      .toEqual([[0, 1, 2], [2, 2, 1], [3, 3, 1]]);
+    for (const s of sequences) {
+      expect(await chunks.countDocuments({ transcription_sequence_id: s._id }))
+        .toBe(s.chunk_count);
+    }
+  }),
+);
+
+Deno.test(
+  "Sequence Creator - ignore absent, busy, invalid or already assigned neighbors",
+  withFixtures(["Admin", "Mongo", "Migrations", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+    const cases = [
+      { original_id: new ObjectId() },
+      { processing_by: "other" },
+      { transcription_sequence_id: null },
+      { transcription_sequence_id: new ObjectId() },
+      { transcribed_at: new Date() },
+      { vad: null },
+      { vad: { has_speech: false, error: "decode failed" } },
+    ];
+    for (const fields of cases) {
+      const original_id = new ObjectId();
+      await db.collection("audio_chunks").insertMany([
+        { original_id, index: 0, start: new Date(0), vad: { has_speech: false }, ...fields },
+        { original_id, index: 1, start: new Date(10000), vad: { has_speech: true } },
+      ]);
+    }
+    const result = await transcription_sequence_creator.use({
+      data: { type: "transcription_sequence_creator" },
+      updateProgress: async () => {},
+    } as any);
+    expect(result.processed).toBe(cases.length);
+    expect(await db.collection("transcription_sequences").countDocuments({
+      fromIndex: 1, toIndex: 1, start: new Date(10000), chunk_count: 1,
+    })).toBe(cases.length);
+  }),
+);
