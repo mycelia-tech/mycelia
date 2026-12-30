@@ -289,3 +289,67 @@ Deno.test(
     expect(changed.status).toBe("blocked");
   }),
 );
+
+Deno.test(
+  "startup and direct redelivery detect inserts below an unfinished scan cursor",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }: { db: Db }) => {
+    const segments = db.collection("diarizations");
+    const states = db.collection<any>("speaker_identity_source_index");
+    await segments.createIndex({ lifecycleStatus: 1, _id: 1 }, {
+      name: "speaker_identity_source_index_scan",
+      partialFilterExpression: { embedding: { $exists: true } },
+    });
+    const row = () => ({
+      _id: new ObjectId(),
+      lifecycleStatus: "active",
+      embedding: [1],
+      runId: "session",
+      embeddingSpaceId: "space",
+      start: new Date(1000),
+      end: new Date(2000),
+    });
+    const run = (force = false) => use({
+      id: crypto.randomUUID(),
+      data: { type: sourceIndex.name, batchSize: 100, force },
+      updateProgress: () => Promise.resolve(),
+    } as unknown as Parameters<typeof use>[0]);
+    const mongo = getMongoResource(admin);
+    const snapshot = () => states.findOne({ _id: "active" });
+    const late = row();
+    const later = row();
+    await segments.insertMany(Array.from({ length: 101 }, row));
+    // The real resource must not strip a count bound during validation.
+    expect(await mongo({
+      action: "count",
+      collection: "diarizations",
+      query: { lifecycleStatus: "active", embedding: { $exists: true } },
+      options: { limit: 2, hint: "speaker_identity_source_index_scan", maxTimeMS: 15_000 },
+    })).toBe(2);
+    expect((await run()).hasMore).toBe(true);
+    const partial = await snapshot();
+    await segments.insertOne(late);
+    await sourceIndex.hasPendingWork!({ mongo, reason: "TriggerManager startup check" });
+    expect((await snapshot()).dirtyEpoch).toBe(partial.dirtyEpoch + 1);
+    expect((await run()).hasMore).toBe(true);
+    expect((await run()).hasMore).toBe(false);
+    const full = await snapshot();
+    expect(full.publishedSourceSegments).toBe(102);
+
+    // Redelivery may win the race with the startup probe. An append on
+    // top of a published seed includes the seed in its expected count.
+    await segments.insertMany(Array.from({ length: 101 }, row));
+    expect(await sourceIndex.hasPendingWork!({ mongo, reason: "insert" })).toBe(1);
+    expect((await run()).hasMore).toBe(true);
+    expect((await snapshot()).activeBuild.prefixScanned).toBe(102);
+    await segments.insertOne(later);
+    expect((await run()).hasMore).toBe(true);
+    const rejected = await snapshot();
+    expect(rejected.status).toBe("counting");
+    expect(rejected.publishedRevision).toBe(full.publishedRevision);
+    expect(rejected.fullScanRequired).toBe(true);
+    expect((await run()).hasMore).toBe(true);
+    expect((await run()).hasMore).toBe(true);
+    expect((await run()).hasMore).toBe(false);
+    expect((await snapshot()).publishedSourceSegments).toBe(204);
+  }),
+);

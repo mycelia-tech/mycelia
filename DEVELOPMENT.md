@@ -1425,9 +1425,11 @@ The speaker source worker reuses the previous partition summaries for appends
 with unchanged membership. It starts a full scan on activation, repair,
 forced rebuild, an invalid seed or the first append 24 hours after the last
 full scan. The MongoDB change stream invalidates an affected prefix when
-an active embedding arrives behind the cursor. At startup and daily the
-worker also checks the indexed row count through the published cursor
-to detect missed inserts. Equal-count replacements made offline require
+an active embedding arrives behind the cursor. At startup the worker
+checks the indexed row count through the saved cursor, including unfinished
+builds. It rechecks a resumed build before publication and a ready index
+daily. Counts stop after the first extra row or 15 seconds.
+Equal-count replacements made offline require
 a forced rebuild for immediate visibility. If a forced build reaches
 `blocked`, resume it explicitly or
 request a new forced build. Redelivery of the same job ID does not override

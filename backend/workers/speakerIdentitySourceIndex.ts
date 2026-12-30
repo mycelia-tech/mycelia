@@ -59,6 +59,34 @@ function parseInput(data: JobData): SourceIndexInput {
   });
 }
 
+function prefixCount(cursor: ObjectId, expected: number) {
+  return {
+    query: {
+      lifecycleStatus: "active",
+      embedding: { $exists: true },
+      _id: { $lte: cursor },
+    },
+    options: {
+      hint: "speaker_identity_source_index_scan",
+      limit: expected + 1,
+      maxTimeMS: 15_000,
+    },
+  };
+}
+
+async function matchesPrefix(
+  mongo: (input: any) => Promise<any>,
+  cursor: ObjectId,
+  expected: number,
+) {
+  return Number.isSafeInteger(expected) && expected >= 0 &&
+    await mongo({
+      action: "count",
+      collection: "diarizations",
+      ...prefixCount(cursor, expected),
+    }) === expected;
+}
+
 async function beginBuild(
   job: Job<JobData>,
   force: boolean,
@@ -112,7 +140,8 @@ async function beginBuild(
   if (!state?.activeBuild || force) {
     const now = new Date();
     const buildId = crypto.randomUUID();
-    const base = force || state?.fullScanRequired
+    const base = force || state?.fullScanRequired ||
+        !Number.isSafeInteger(state?.publishedScanCount)
       ? null
       : identitySourceAppendBase(state, now);
     // Freeze the small published summaries along with the starting cursor.
@@ -184,6 +213,13 @@ async function beginBuild(
     );
     state = await collection.findOne({ _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID });
   } else {
+    // Legacy builds started at zero. A saved append still at its seed
+    // cursor can recover the raw count from that exact published snapshot.
+    const checkpoint = state.activeBuild;
+    const atSeed = !checkpoint.scannedSegments && checkpoint.cursor &&
+      String(checkpoint.cursor) === String(state.publishedMaxSegmentId);
+    const prefixScanned = checkpoint.prefixScanned ??
+      (atSeed ? state.publishedScanCount ?? 0 : 0);
     await collection.updateOne(
       {
         _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
@@ -193,6 +229,8 @@ async function beginBuild(
         $set: {
           status: "counting",
           currentJobId: String(job.id ?? ""),
+          "activeBuild.resumed": true,
+          "activeBuild.prefixScanned": prefixScanned,
           updatedAt: new Date(),
         },
         $unset: { queuedJobId: "", queuedAt: "" },
@@ -218,6 +256,29 @@ async function publishBuild(
   });
   if (!state || !identitySourceBuildOwnsEpoch(state, buildId, dirtyEpoch)) {
     throw new SourceIndexMembershipChanged();
+  }
+  // A redelivered job may resume directly from BullMQ before the startup
+  // probe runs. Validate once at publication, never on each page. Count raw
+  // rows because malformed rows advance the cursor without a partition.
+  const build = state.activeBuild;
+  const scanned = build.prefixScanned + build.scannedSegments;
+  if (!Number.isSafeInteger(scanned) || scanned < 0) {
+    throw new Error("Invalid speaker index checkpoint count");
+  }
+  if (build.resumed && build.cursor) {
+    const { query, options } = prefixCount(new ObjectId(build.cursor), scanned);
+    if (await db.collection("diarizations").countDocuments(query, options) !== scanned) {
+      await stateCollection.updateOne({
+        _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
+        "activeBuild.buildId": buildId,
+        dirtyEpoch,
+        currentJobId: jobId,
+      }, {
+        $set: { fullScanRequired: true, dirtyReason: "prefix_changed" },
+        $inc: { dirtyEpoch: 1, membershipRevision: 1 },
+      });
+      throw new SourceIndexMembershipChanged();
+    }
   }
   const nextRevision = Number(state.publishedRevision ?? 0) + 1;
   const rows = await db.collection(SPEAKER_IDENTITY_SOURCE_BATCHES).aggregate<{
@@ -303,10 +364,7 @@ async function publishBuild(
         publishedSourceSegments,
         publishedMaxSegmentId,
         // Count every visited row, including rows excluded from summaries.
-        // An older checkpoint without this counter is reconciled on startup.
-        publishedScanCount: Number.isSafeInteger(state.activeBuild.prefixScanned)
-          ? state.activeBuild.prefixScanned + state.activeBuild.scannedSegments
-          : null,
+        publishedScanCount: scanned,
         publishedAt: completedAt,
         lastFullScanAt: state.activeBuild.lastFullScanAt ?? completedAt,
         partitionCount: rows.length,
@@ -651,12 +709,29 @@ const capability: JobCapability = {
           publishedRevision: 1,
           lastFullScanAt: 1,
           lastPrefixCheckAt: 1,
+          "activeBuild.cursor": 1,
+          "activeBuild.prefixScanned": 1,
+          "activeBuild.scannedSegments": 1,
         },
       },
     });
     if (!state) return 1;
     if (state.status === "blocked") return false;
     if (state.status === "counting") {
+      // A stopped backend can miss inserts below either a checkpoint or
+      // the published seed for a pending append. Validate before resuming.
+      if (reason === "TriggerManager startup check") {
+        const checkpoint = state.activeBuild;
+        const cursor = checkpoint ? checkpoint.cursor : state.publishedMaxSegmentId;
+        const expected = checkpoint
+          ? checkpoint.prefixScanned + checkpoint.scannedSegments
+          : state.publishedScanCount;
+        if (cursor && !await matchesPrefix(mongo, cursor, expected)) {
+          await markIdentitySourceIndexCounting(mongo, "prefix_changed", {
+            membershipChanged: true,
+          });
+        }
+      }
       const reconciled = await reconcileIdentitySourceIndexReservations(
         mongo,
         state,
@@ -676,22 +751,8 @@ const capability: JobCapability = {
       state.publishedMaxSegmentId &&
       (reason === "TriggerManager startup check" || nextCheck <= +now)
     ) {
-      const expected = state.publishedScanCount;
       if (
-        !Number.isSafeInteger(expected) ||
-        await mongo({
-          action: "count",
-          collection: "diarizations",
-          query: {
-            lifecycleStatus: "active",
-            embedding: { $exists: true },
-            _id: { $lte: state.publishedMaxSegmentId },
-          },
-          options: {
-            hint: "speaker_identity_source_index_scan",
-            limit: expected + 1,
-          },
-        }) !== expected
+        !await matchesPrefix(mongo, state.publishedMaxSegmentId, state.publishedScanCount)
       ) {
         await markIdentitySourceIndexCounting(mongo, "prefix_changed", {
           membershipChanged: true,

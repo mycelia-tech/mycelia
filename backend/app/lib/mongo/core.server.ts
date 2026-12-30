@@ -210,9 +210,11 @@ const countSchema = z.object({
   options: z.object({
     maxTimeMS: z.number().int().positive().optional(),
     hint: z.union([z.string(), z.record(z.string(), z.any())]).optional(),
+    limit: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     mode: z.enum(["estimated", "cached-location-points"]).optional(),
   }).optional(),
 }).refine(({ collection, query, options }) => {
+  if (options?.mode && options.limit !== undefined) return false;
   if (options?.mode === "estimated") {
     return Object.keys(query).length === 0 && options.hint === undefined;
   }
