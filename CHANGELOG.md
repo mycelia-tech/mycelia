@@ -4,6 +4,8 @@
 
 ### Audio processing and recovery
 
+- Reserve an independent recording before dispatching archive diarization. Audio Pipeline and Jobs show active recordings and reasons for waiting. Eco processes one recording at a time, Auto leaves room for other tasks when possible and Turbo uses the configured capacity.
+- Retry discovery when a provider or its slots block a follow-up batch. A new automatic transcription batch can use a healthy alternative. Explicitly pinned routes stay pinned.
 - Retain the FLAC file transport and upload deadlines from rc.1 together with the meeting icons from rc.2. Provider failures now include the HTTP status even for an empty response. The optional GigaAM Live adapter is separate from the file worker and does not switch existing profiles.
 - Group incoming speech until a pause, a full window or one minute of inactivity. Publish each sequence and its chunk assignments together. An isolated chunk can use an unassigned silent lead-in.
 - Recheck busy audio workers and delayed transcriptions even when polling is off. HTTP 401, 403, 404, 429 and server errors pause new jobs for the affected STT profile for five minutes.
@@ -12,6 +14,7 @@
 
 ### Recording Notes
 
+- If a summary arrives while saving a card, reapply pending stars to the updated history and retry unrelated edits once. Concurrent changes to the same field leave a draft for review.
 - Save a new conversation before generating a summary. Long clips include transcripts beyond the first 1,000 records. At a clip boundary the note and its transcript links use the same aligned words. Export preserves plain recaps and code examples in Markdown notes.
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
 - Open a timestamp to check a point against the current transcript. The model chooses the supporting lines, so verify important decisions and deadlines before acting on them.
