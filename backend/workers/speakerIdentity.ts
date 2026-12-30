@@ -15,6 +15,7 @@ import {
   SPEAKER_IDENTITY_SOURCE_INDEX_ID,
   SPEAKER_IDENTITY_SOURCE_PARTITIONS,
 } from "@/lib/speakers/identity-source-index.ts";
+import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import { getTriggerTiming } from "@/lib/jobs/trigger-config.ts";
 
 export const schema = z.object({
@@ -597,10 +598,9 @@ export default new NetworkJobCapability({
     sources: [{
       channel: "mycelia:mongo:speaker_identity_source_index",
       name: "speaker_identity_source_ready",
-      filter: {
-        event: "mongo.change",
-        "data.document.status": "ready",
-      },
+      // Mongo events contain changed field names. The preflight rechecks
+      // readiness and the published snapshot before reserving a campaign.
+      filter: pendingWorkChangeFilter("publishedRevision"),
     }],
     ...getTriggerTiming("speakerIdentity"),
   },

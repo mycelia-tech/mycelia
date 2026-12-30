@@ -154,3 +154,15 @@ Deno.test("diarization continuation normalizes Python UTC offsets", () => {
     cursor: "2026-08-10T00:00:00.123Z",
   });
 });
+
+Deno.test("forced source rebuild resumes instead of restarting every batch", () => {
+  expect(getContinuationJobData({
+    type: "speakerIdentitySourceIndex",
+    force: true,
+    batchSize: 200,
+  }, { cursor: "6a8d00000000000000000010" })).toEqual({
+    type: "speakerIdentitySourceIndex",
+    batchSize: 200,
+    cursor: "6a8d00000000000000000010",
+  });
+});

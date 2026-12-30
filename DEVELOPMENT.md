@@ -345,7 +345,12 @@ the earliest clip. No background job revisits the icon.
 
 An ordinary frontend `src/` edit uses HMR without a full restart. Editing
 `vite.config.ts` restarts Vite and can briefly return `502` until the next
-frontend `[READY]` record. A backend source edit restarts the Deno process and
+frontend `[READY]` record. Vite includes a digest of `frontend/deno.lock` in
+its dependency optimizer configuration. After a lockfile change, the next
+frontend start generates fresh dependency URLs. The first page load may
+wait for dependency optimization even after `[READY]`.
+
+A backend source edit restarts the Deno process and
 may keep `/readiness` unavailable while worker startup checks run.
 
 The Media page uses the same development backend. A `502 Bad Gateway` during a
@@ -1345,9 +1350,11 @@ at all — the second stack should always run its own.
 
 ### Resource note
 
-Each backend, mongo, and python-worker container is limited to 2 CPUs / 4 GB, so
-two full stacks are a significant memory load. If the second branch only touches
-frontend code, prefer Option 1.
+Compose defaults are 3 CPUs / 4 GiB for backend, 2 CPUs / 6 GiB for
+MongoDB and 4 CPUs / 4 GiB for the Python worker. Check actual container
+limits with `docker inspect` since local overrides can differ. Vite polls
+bind mounts every 2.5 seconds in Docker and every second outside Docker.
+For a second branch that only touches frontend code, prefer Option 1.
 
 `JOB_PROCESS_LIMIT` caps concurrent Deno job subprocesses across queues in
 one backend. It defaults to 4 in `APP_MODE=dev` and 0 (no shared cap) otherwise.
@@ -1358,6 +1365,27 @@ locks of jobs waiting for a slot. The local timeout starts on admission.
 Admission follows arrival order except that media recognition coordinators
 leave a slot for work they depend on. Other backend replicas, HTTP requests,
 manifest discovery, and health checks are outside this cap.
+
+For an interactive Mac with 10 cores, 32 GiB RAM and remote inference, start
+with one Python CPU (`PYTHON_WORKER_CPU_LIMIT=1`) and one OpenMP thread.
+Use concurrency 1 in Jobs for diarization during interactive work. Try 2
+for backlog processing only with two available provider slots. Keep
+transcription concurrency aligned with the sum of enabled provider slots.
+Measure completed audio per hour, timeouts, host swap activity and container
+CPU before increasing limits. Check the effective Compose file list and
+`APP_MODE` before recreating services.
+
+The speaker source worker reuses the previous partition summaries for appends
+with unchanged membership. It starts a full scan on activation, repair,
+forced rebuild, an invalid seed or the first append 24 hours after the last
+full scan. Imports using older ObjectIds require a forced rebuild for immediate
+visibility. If a forced build reaches `blocked`, resume it explicitly or
+request a new forced build. Redelivery of the same job ID does not override
+the blocked state. The incremental job reports newly scanned rows, while the published
+partition counts include the prefix. Migrations 0100 and 0101 add start-first and
+end-first compound indexes for historical and recent transcript overlap reads. Use `explain("executionStats")` to compare
+keys and documents examined separately. Long recordings can cross the window
+start, so a fixed lookback would drop legitimate overlaps.
 
 ## Frontend Development
 
@@ -1595,6 +1623,12 @@ overlapping voices and invalid ASR timing. Context can contain other speakers.
 **Local text** searches stored records independently of the selected voice.
 Recordings display up to eight indexed text matches. If fewer are available,
 older flat transcripts fill the remaining slots independently.
+
+Automatic speaker identification checks for new segments when the source
+index publishes a revision. Mongo change events carry field names. The
+worker listens for `publishedRevision` and checks the current ready snapshot
+and active model set in Mongo before scheduling work. Progress updates
+alone do not trigger classification. The interval check remains a fallback.
 
 Use **Recalculate…** to preview coverage after an import. A paused source index
 can resume from its checkpoint when its failure timestamp is known. A changed

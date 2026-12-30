@@ -7,8 +7,10 @@ import { getTriggerTiming } from "@/lib/jobs/trigger-config.ts";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
 import { getRootDB } from "@/lib/mongo/core.server.ts";
 import {
+  identitySourceAppendBase,
   identitySourceBatchKey,
   identitySourceBuildOwnsEpoch,
+  type IdentitySourcePartitionSummary,
   markIdentitySourceIndexCounting,
   reconcileIdentitySourceIndexReservations,
   SPEAKER_IDENTITY_SOURCE_BATCHES,
@@ -16,6 +18,7 @@ import {
   SPEAKER_IDENTITY_SOURCE_INDEX_ID,
   SPEAKER_IDENTITY_SOURCE_PARTITIONS,
   summarizeIdentitySourceBatch,
+  validIdentitySourceSeed,
 } from "@/lib/speakers/identity-source-index.ts";
 
 export const name = "speakerIdentitySourceIndex";
@@ -64,6 +67,11 @@ async function beginBuild(
   let state = await collection.findOne({
     _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
   });
+  // Persist the request ID across publication too. A redelivery after the
+  // ready write (but before BullMQ completion) must not start another scan.
+  if (force && job.id && state?.lastForceJobId === String(job.id)) {
+    force = false;
+  }
   if (state?.status === "ready" && !force) return state;
   if (state?.status === "blocked" && !force) return state;
 
@@ -103,14 +111,51 @@ async function beginBuild(
   if (!state?.activeBuild || force) {
     const now = new Date();
     const buildId = crypto.randomUUID();
+    const base = force || state?.fullScanRequired
+      ? null
+      : identitySourceAppendBase(state, now);
+    // Freeze the small published summaries along with the starting cursor.
+    // Never depend on old build documents surviving TTL during a long pause.
+    const partitions = base
+      ? await db.collection<IdentitySourcePartitionSummary>(
+        SPEAKER_IDENTITY_SOURCE_PARTITIONS,
+      ).find({
+        buildId: base.buildId,
+        sourceRevision: base.revision,
+        status: "ready",
+      }, {
+        projection: {
+          _id: 0,
+          runId: 1,
+          embeddingSpaceId: 1,
+          start: 1,
+          end: 1,
+          maxSegmentId: 1,
+          sourceSegments: 1,
+        },
+        limit: state.partitionCount + 1,
+      }).toArray()
+      : [];
+    const seed = base && validIdentitySourceSeed(state, partitions)
+      ? {
+        cursor: base.cursor,
+        seed: partitions,
+        lastFullScanAt: base.lastFullScanAt,
+      }
+      : { cursor: null, lastFullScanAt: now };
     await collection.updateOne(
       { _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID },
       {
         $set: {
           status: "counting",
+          // Keep the full scan requirement even if a concurrent dirty event
+          // invalidates this build and its continuation no longer has force.
+          ...(force
+            ? { fullScanRequired: true, lastForceJobId: String(job.id ?? "") }
+            : {}),
           activeBuild: {
             buildId,
-            cursor: null,
+            ...seed,
             scannedSegments: 0,
             batchCount: 0,
             dirtyEpoch: Number(state?.dirtyEpoch ?? 0),
@@ -256,12 +301,14 @@ async function publishBuild(
         publishedSourceSegments,
         publishedMaxSegmentId,
         publishedAt: completedAt,
+        lastFullScanAt: state.activeBuild.lastFullScanAt ?? completedAt,
         partitionCount: rows.length,
         updatedAt: completedAt,
       },
       $unset: {
         activeBuild: "",
         currentJobId: "",
+        fullScanRequired: "",
         dirtyAt: "",
         dirtyReason: "",
         failureReason: "",
@@ -301,10 +348,10 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
   let activeDirtyEpoch: number | null = null;
   try {
     state = await beginBuild(job, input.force);
-    if (state?.status === "ready" && !input.force) {
+    if (state?.status === "ready") {
       return { success: true, processed: 0, hasMore: false, status: "ready" };
     }
-    if (state?.status === "blocked" && !input.force) {
+    if (state?.status === "blocked") {
       return {
         success: false,
         processed: 0,
@@ -346,24 +393,43 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
       start?: unknown;
       end?: unknown;
     }>;
-    const lastId = rows.at(-1)?._id ?? cursor;
+
     const batchKey = identitySourceBatchKey(cursor);
     const summaries = summarizeIdentitySourceBatch(rows);
-    await db.collection(SPEAKER_IDENTITY_SOURCE_BATCHES).updateOne(
-      { buildId: build.buildId, batchKey },
-      {
-        $setOnInsert: {
-          buildId: build.buildId,
-          batchKey,
-          cursorBefore: cursor,
-          cursorAfter: lastId,
-          sourceSegments: rows.length,
-          partitions: summaries,
-          createdAt: new Date(),
+    // A crash between saving a batch and advancing the cursor can leave
+    // another result under the same key. Advance only by what was stored.
+    const batch = await db.collection(SPEAKER_IDENTITY_SOURCE_BATCHES)
+      .findOneAndUpdate(
+        { buildId: build.buildId, batchKey },
+        {
+          $setOnInsert: {
+            buildId: build.buildId,
+            batchKey,
+            cursorBefore: cursor,
+            cursorAfter: rows.at(-1)?._id ?? cursor,
+            sourceSegments: rows.length,
+            complete: rows.length < input.batchSize,
+            partitions: [...(build.seed ?? []), ...summaries],
+            createdAt: new Date(),
+          },
         },
-      },
-      { upsert: true },
-    );
+        {
+          upsert: true,
+          returnDocument: "after",
+          projection: { cursorAfter: 1, sourceSegments: 1, complete: 1 },
+        },
+      );
+    if (!batch) throw new Error("Missing saved source index batch");
+    const lastId = batch.cursorAfter;
+    const processed = Number(batch.sourceSegments);
+    // Recovery can use a different batch size. Honour the original read's
+    // end-of-scan decision. For legacy batches compare the fresh cursor.
+    // A saved empty batch never advances, so publish that prefix and let
+    // a later append pick up any rows that arrived during recovery.
+    const complete = batch.complete ?? (processed === 0 ||
+      (rows.length < input.batchSize &&
+        String(lastId) === String(rows.at(-1)?._id ?? cursor)));
+    const hasMore = !complete;
     const advanced = await db.collection<any>(SPEAKER_IDENTITY_SOURCE_INDEX)
       .updateOne(
         {
@@ -380,8 +446,9 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
             "activeBuild.lastBatchAt": new Date(),
             updatedAt: new Date(),
           },
+          $unset: { "activeBuild.seed": "" },
           $inc: {
-            "activeBuild.scannedSegments": rows.length,
+            "activeBuild.scannedSegments": processed,
             "activeBuild.batchCount": 1,
           },
         },
@@ -402,17 +469,17 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
       }
       throw new Error("Speaker identity source cursor changed concurrently");
     }
-    const scanned = Number(build.scannedSegments ?? 0) + rows.length;
+    const scanned = Number(build.scannedSegments ?? 0) + processed;
     await job.updateProgress({
-      stage: rows.length < input.batchSize ? "publishing" : "counting",
+      stage: hasMore ? "counting" : "publishing",
       processed: scanned,
       batchCount: Number(build.batchCount ?? 0) + 1,
       buildId: build.buildId,
     });
-    if (rows.length >= input.batchSize) {
+    if (hasMore) {
       return {
         success: true,
-        processed: rows.length,
+        processed,
         totalProcessed: scanned,
         hasMore: true,
         cursor: lastId?.toHexString(),
@@ -434,7 +501,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
     });
     return {
       success: true,
-      processed: rows.length,
+      processed,
       totalProcessed: scanned,
       partitionCount,
       hasMore: false,

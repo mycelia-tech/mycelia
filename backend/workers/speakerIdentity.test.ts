@@ -1,3 +1,4 @@
+import { sift } from "@/lib/mongo/core.server.ts";
 import { expect } from "@std/expect";
 import speakerIdentity, { schema } from "./speakerIdentity.ts";
 
@@ -282,15 +283,35 @@ Deno.test("automatic identity does not run before the active model set has a com
   ).toBe(false);
 });
 
-Deno.test("automatic identity listens for a published source snapshot", () => {
-  expect(speakerIdentity.triggers?.sources).toEqual([{
-    channel: "mycelia:mongo:speaker_identity_source_index",
-    name: "speaker_identity_source_ready",
-    filter: {
-      event: "mongo.change",
-      "data.document.status": "ready",
-    },
-  }]);
+Deno.test("automatic identity wakes on publication without a full Mongo document", () => {
+  const source = speakerIdentity.triggers?.sources?.[0];
+  expect(source?.channel).toBe("mycelia:mongo:speaker_identity_source_index");
+  if (!source?.filter) throw new Error("Missing identity source filter");
+  const matches = sift(source.filter);
+  const change = (operationType: string, ...changedFields: string[]) => ({
+    event: "mongo.change",
+    data: { operationType, documentId: "active", changedFields },
+  });
+  expect(
+    matches(change("update", "status", "publishedRevision", "updatedAt")),
+  ).toBe(true);
+  expect(matches(change("replace"))).toBe(true);
+  expect(matches(change("insert"))).toBe(true);
+  expect(matches(change("update", "status", "dirtyEpoch"))).toBe(false);
+  expect(matches(change("update", "activeBuild.cursor"))).toBe(false);
+  expect(matches(change("delete"))).toBe(false);
+});
+
+Deno.test("identity rechecks a published index before queueing work", async () => {
+  const fixture = createAutomaticMongo();
+  const mongo = (request: Record<string, any>) =>
+    request.collection === "speaker_identity_source_index"
+      ? Promise.resolve({ status: "counting" })
+      : fixture.mongo(request);
+  expect(
+    await speakerIdentity.hasPendingWork?.({ mongo, reason: "test" }),
+  ).toBe(false);
+  expect(fixture.insertedCampaign()).toBeNull();
 });
 
 Deno.test("model-set identity payload does not require legacy scalar fields", () => {

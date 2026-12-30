@@ -1,7 +1,8 @@
 import deno from "@deno/vite-plugin";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // In Docker build, myceliasdk is copied to ./myceliasdk
@@ -20,9 +21,21 @@ const zodPath = fileURLToPath(new URL("./node_modules/zod", import.meta.url));
 const bsonPath = fileURLToPath(new URL("./node_modules/bson/lib/bson.mjs", import.meta.url));
 const frontendLifecycleAt = new Date().toISOString();
 
+// Vite 6 ignores deno.lock when versioning immutable dev dependency URLs.
+// Include its digest in the optimizer config so cached imports cannot keep
+// pointing at removed chunks after a dependency update.
+const denoLockHash = createHash("sha256")
+  .update(readFileSync(new URL("./deno.lock", import.meta.url)))
+  .digest("hex");
+
 export default defineConfig({
-  // Prebundle the CommonJS dependency imported by the shared SDK.
-  optimizeDeps: { include: ["ms"] },
+  optimizeDeps: {
+    // Prebundle the CommonJS dependency imported by the shared SDK.
+    include: ["ms"],
+    esbuildOptions: {
+      define: { __MYCELIA_DENO_LOCK_HASH__: JSON.stringify(denoLockHash) },
+    },
+  },
   define: {
     "import.meta.env.VITE_FRONTEND_LIFECYCLE_AT": JSON.stringify(
       frontendLifecycleAt,
@@ -64,7 +77,7 @@ export default defineConfig({
     watch: {
       // Use polling for Docker volumes (native fs events don't work reliably)
       usePolling: true,
-      interval: 1000,
+      interval: existsSync("/.dockerenv") ? 2500 : 1000,
     },
     hmr: {
       // Ensure HMR works through Docker port mapping

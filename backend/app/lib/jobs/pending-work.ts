@@ -30,3 +30,16 @@ export async function hasIndexedPendingWork(
 
   return pending.length > 0;
 }
+
+/** Change streams publish field names. The worker preflight checks their current values in Mongo. */
+export function pendingWorkChangeFilter(...fields: string[]) {
+  const inserted = { "data.operationType": { $in: ["insert", "replace"] } };
+  if (!fields.length) return { event: "mongo.change", ...inserted };
+  return {
+    event: "mongo.change",
+    $or: [
+      inserted,
+      { "data.operationType": "update", "data.changedFields": { $in: fields } },
+    ],
+  };
+}

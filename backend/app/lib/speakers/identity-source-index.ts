@@ -455,3 +455,51 @@ export async function resumeBlockedSourceIndex(
     query: { _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID },
   });
 }
+
+// Appends leave the published prefix intact. Activation/repair can change
+// membership below its cursor, even without changing the number of segments.
+// Periodically reconcile late ObjectIds and out-of-band edits on the next append.
+export function identitySourceAppendBase(state: any, now = new Date()) {
+  const lastFullScanAt = state?.lastFullScanAt ?? state?.publishedAt;
+  if (
+    state?.status !== "counting" ||
+    !["new_active_segment", "preflight_detected_new_active_segment"].includes(
+      state.dirtyReason,
+    ) ||
+    !(lastFullScanAt instanceof Date) ||
+    !Number.isFinite(+lastFullScanAt) || +lastFullScanAt > +now ||
+    +now - +lastFullScanAt >= 24 * 60 * 60 * 1000 ||
+    !state.publishedBuildId || !Number.isSafeInteger(state.publishedRevision) ||
+    !Number.isSafeInteger(state.membershipRevision) ||
+    state.membershipRevision !== state.publishedMembershipRevision ||
+    !Number.isSafeInteger(state.partitionCount) ||
+    state.partitionCount < 1 || state.partitionCount > 512 ||
+    !state.publishedMaxSegmentId ||
+    !ObjectId.isValid(String(state.publishedMaxSegmentId))
+  ) return null;
+  return {
+    buildId: String(state.publishedBuildId),
+    revision: Number(state.publishedRevision),
+    cursor: new ObjectId(String(state.publishedMaxSegmentId)),
+    lastFullScanAt,
+  };
+}
+
+export function validIdentitySourceSeed(
+  state: any,
+  rows: IdentitySourcePartitionSummary[],
+): boolean {
+  return rows.length === state.partitionCount &&
+    rows.every((row) =>
+      typeof row.runId === "string" && row.runId.length > 0 &&
+      typeof row.embeddingSpaceId === "string" &&
+      row.embeddingSpaceId.length > 0 &&
+      Number.isSafeInteger(row.sourceSegments) && row.sourceSegments > 0 &&
+      row.start instanceof Date && Number.isFinite(+row.start) &&
+      row.end instanceof Date && Number.isFinite(+row.end) &&
+      ObjectId.isValid(String(row.maxSegmentId)) &&
+      String(row.maxSegmentId) <= String(state.publishedMaxSegmentId)
+    ) &&
+    rows.reduce((sum, row) => sum + row.sourceSegments, 0) ===
+      state.publishedSourceSegments;
+}

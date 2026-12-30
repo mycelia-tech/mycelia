@@ -76,6 +76,10 @@ export async function combineChunks(chunks: any[]): Promise<Uint8Array> {
     ].join(";");
 
     const ffmpegArgs = [
+      "-hide_banner",
+      "-nostats",
+      "-loglevel",
+      "warning",
       ...inputArgs,
       "-filter_complex",
       filterGraph,
@@ -91,7 +95,7 @@ export async function combineChunks(chunks: any[]): Promise<Uint8Array> {
       outputPath,
     ];
 
-    console.log(`Running FFmpeg: ffmpeg ${ffmpegArgs.join(" ")}`);
+    console.log(`Combining ${tempFiles.length} audio chunks with FFmpeg`);
 
     const process = new Deno.Command("ffmpeg", {
       args: ffmpegArgs,

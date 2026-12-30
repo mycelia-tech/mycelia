@@ -52,9 +52,7 @@ interface TranscriptSegment {
 interface TranscriptionDoc {
   original?: unknown;
   original_id?: unknown;
-  _id: unknown;
   start: Date;
-  end: Date;
   segments: TranscriptSegment[];
 }
 
@@ -212,19 +210,11 @@ export function ObjectPlayerTranscript({ showSpeakers = false, timeRange, height
   const scrollTimeoutRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
 
-  // Parse dates
-  const startDate = useMemo(() => {
-    return typeof timeRange.start === "string"
-      ? new Date(timeRange.start)
-      : timeRange.start;
-  }, [timeRange.start]);
-
-  const endDate = useMemo(() => {
-    if (timeRange.end) {
-      return typeof timeRange.end === "string" ? new Date(timeRange.end) : timeRange.end;
-    }
-    return new Date(startDate.getTime() + 60 * 60 * 1000);
-  }, [timeRange.end, startDate]);
+  // Equivalent Date instances from parent renders must not refetch the range.
+  const startMs = +new Date(timeRange.start);
+  const endMs = timeRange.end ? +new Date(timeRange.end) : startMs + 3_600_000;
+  const startDate = useMemo(() => new Date(startMs), [startMs]);
+  const endDate = useMemo(() => new Date(endMs), [endMs]);
 
   const profiles = useQuery({
     queryKey: voiceIdentityKeys.profiles, queryFn: loadVoiceProfiles, enabled: showSpeakers,
@@ -328,7 +318,14 @@ export function ObjectPlayerTranscript({ showSpeakers = false, timeRange, height
             start: { $lt: endDate },
             end: { $gt: startDate },
           },
-          options: { sort: { start: 1 }, limit: 5000 },
+          options: {
+            sort: { start: 1 }, limit: 5000,
+            projection: {
+              _id: 0, start: 1, original: 1, original_id: 1,
+              "segments.start": 1, "segments.end": 1, "segments.text": 1,
+              "segments.words": 1,
+            },
+          },
         });
 
         const rendered: RenderSegment[] = [];

@@ -2,6 +2,7 @@ import { expect } from "@std/expect";
 import { ObjectId } from "bson";
 import {
   identityPublishedSourceSnapshotMatches,
+  identitySourceAppendBase,
   identitySourceBuildOwnsEpoch,
   identitySourceIndexSnapshot,
   identitySourceIndexView,
@@ -9,6 +10,7 @@ import {
   identitySourceSnapshotMatches,
   planIdentitySourceIndexReservationRecovery,
   summarizeIdentitySourceBatch,
+  validIdentitySourceSeed,
 } from "./identity-source-index.ts";
 
 Deno.test("source batches materialize stable run and embedding-space partitions", () => {
@@ -211,4 +213,57 @@ Deno.test("source index view exposes the bounded worker recovery wait", () => {
 
   expect(view.recoveryWaiting).toBe(true);
   expect(view.lastProgressAt).toEqual(new Date("2026-10-18T16:35:42Z"));
+});
+
+Deno.test("append seeds require a recent complete snapshot of the same membership", () => {
+  const now = new Date("2026-12-27T01:00:00Z");
+  const base = {
+    status: "counting",
+    dirtyReason: "new_active_segment",
+    publishedBuildId: "previous",
+    publishedRevision: 17,
+    partitionCount: 1,
+    membershipRevision: 2,
+    publishedMembershipRevision: 2,
+    publishedMaxSegmentId: new ObjectId(),
+    publishedSourceSegments: 1,
+    publishedAt: new Date(+now - 1000),
+  };
+  for (
+    const dirtyReason of [
+      "new_active_segment",
+      "preflight_detected_new_active_segment",
+    ]
+  ) {
+    expect(identitySourceAppendBase({ ...base, dirtyReason }, now)?.cursor)
+      .toEqual(base.publishedMaxSegmentId);
+  }
+  for (
+    const change of [
+      { membershipRevision: 3 },
+      { publishedMembershipRevision: undefined },
+      { dirtyReason: "identity_preflight_requested" },
+      { publishedMaxSegmentId: null },
+      { lastFullScanAt: new Date(+now - 86_400_000) },
+      { partitionCount: 513 },
+    ]
+  ) expect(identitySourceAppendBase({ ...base, ...change }, now)).toBeNull();
+
+  const rows = summarizeIdentitySourceBatch([{
+    _id: base.publishedMaxSegmentId,
+    runId: "run",
+    embeddingSpaceId: "space",
+    start: new Date(+now - 5000),
+    end: now,
+  }]);
+  expect(validIdentitySourceSeed(base, rows)).toBe(true);
+  expect(validIdentitySourceSeed(base, [])).toBe(false);
+  expect(validIdentitySourceSeed({ ...base, publishedSourceSegments: 2 }, rows))
+    .toBe(false);
+  expect(
+    validIdentitySourceSeed(base, [{
+      ...rows[0],
+      maxSegmentId: new ObjectId(),
+    }]),
+  ).toBe(false);
 });
