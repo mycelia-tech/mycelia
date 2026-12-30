@@ -1,5 +1,5 @@
 import { turnNumbers } from "@/lib/conversationSpeakers";
-import { listSpeakerTurns, turnMarginMs } from "@myceliasdk/word-alignment.ts";
+import { clipTranscriptSegment, listSpeakerTurns, turnMarginMs } from "@myceliasdk/word-alignment.ts";
 import { speakerLines, type Word } from "@/lib/asrTurns";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -284,6 +284,7 @@ const TranscriptPage = () => {
   async function fetchSegmentsRange(
     rangeStart: Date,
     rangeEnd: Date,
+    exact = false,
   ): Promise<RenderSegment[]> {
     const docs: TranscriptionDoc[] = await callResource("mongo", {
       action: "find",
@@ -303,7 +304,21 @@ const TranscriptPage = () => {
         : doc.text && doc.start >= rangeStart && doc.end <= rangeEnd
         ? [{ text: doc.text, start: 0, end: (+doc.end - +doc.start) / 1000 }]
         : [];
-      for (const s of parts) {
+      for (const part of parts) {
+        // Explicit time links (including summary citations) must show only
+        // the selected words. Paging windows are just fetch boundaries.
+        const excerpt = exact && clipTranscriptSegment(
+          part,
+          { start: +doc.start, end: +doc.end },
+          { start: +rangeStart, end: +rangeEnd },
+        );
+        if (exact && !excerpt) continue;
+        const s = excerpt ? {
+          text: excerpt.text,
+          words: excerpt.words,
+          start: (excerpt.start - +doc.start) / 1000,
+          end: (excerpt.end - +doc.start) / 1000,
+        } : part;
         const absStart = new Date(doc.start.getTime() + s.start * 1000);
         const absEnd = new Date(doc.start.getTime() + s.end * 1000);
         if (absEnd > rangeStart && absStart < rangeEnd) {
@@ -678,6 +693,7 @@ const TranscriptPage = () => {
   }
 
   useEffect(() => {
+    let active = true;
     const initialFetch = async () => {
       if (!startDate || !endDate) return;
       if (suppressRefetch.current) return; // URL update from in-page actions
@@ -695,10 +711,11 @@ const TranscriptPage = () => {
         const query = initialQ.trim();
         const [rendered, diarizationsData, searchedSegments] = await Promise
           .all([
-            fetchSegmentsRange(s, e),
+            fetchSegmentsRange(s, e, Boolean(startParam && endParam && !query)),
             fetchDiarizationsRange(s, e),
             query ? fetchSearch(s, e, query) : Promise.resolve([]),
           ]);
+        if (!active) return;
         setSegments(rendered);
         setDiarizations(diarizationsData);
         setSearchSegments(searchedSegments);
@@ -709,11 +726,12 @@ const TranscriptPage = () => {
         setFormStartDate(s);
         setFormEndDate(e);
       } catch (err) {
+        if (!active) return;
         setError(
           err instanceof Error ? err.message : "Failed to fetch transcripts",
         );
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
@@ -724,6 +742,7 @@ const TranscriptPage = () => {
     }
 
     initialFetch();
+    return () => { active = false; };
   }, [
     startDate,
     endDate,

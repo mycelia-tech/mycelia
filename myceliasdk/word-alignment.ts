@@ -88,6 +88,54 @@ export function wordPieces(text: string, words: string[]) {
   return pieces;
 }
 
+type TranscriptWord = Interval & { word?: string; text?: string };
+
+// ASR offsets are seconds from the start of the transcript. Return absolute
+// millisecond bounds for citations and keep the original offsets on words
+// so the viewer can still split the excerpt by speaker.
+export function clipTranscriptSegment(
+  segment: Partial<Interval> & { text?: string; words?: TranscriptWord[] },
+  transcript: Interval,
+  clip: Interval,
+) {
+  const text = segment.text?.trim();
+  const lower = Math.max(transcript.start, clip.start);
+  const upper = Math.min(transcript.end, clip.end);
+  if (!text || !(lower < upper)) return;
+  const absolute = (seconds: number) =>
+    Number.isFinite(seconds) ? Math.trunc(transcript.start + seconds * 1000) : NaN;
+  if ((segment.start == null) !== (segment.end == null)) return;
+  const start = segment.start == null ? transcript.start : absolute(segment.start);
+  const end = segment.end == null ? transcript.end : absolute(segment.end);
+  if (!(start < end && start < upper && end > lower)) return;
+
+  const words = segment.words ?? [];
+  if (
+    start >= lower && end <= upper &&
+    words.every((w) => absolute(w.start) >= lower && absolute(w.end) <= upper)
+  ) return { start, end, text, words };
+
+  // Stale ASR words must never resurrect deleted speech. If the current
+  // text cannot be split unambiguously, omit the crossing segment.
+  const pieces = wordPieces(text, words.map((w) => w.word ?? w.text ?? ""));
+  if (!pieces) return;
+  const kept = words.flatMap((word, i) => {
+    const a = absolute(word.start);
+    const b = absolute(word.end);
+    return a >= lower && a < b && b <= upper
+      ? [{ word, start: a, end: b, text: pieces[i] }]
+      : [];
+  });
+  const excerpt = kept.map((w) => w.text).join("").trim();
+  if (!excerpt || !(kept[0].start < kept[kept.length - 1].end)) return;
+  return {
+    start: kept[0].start,
+    end: kept[kept.length - 1].end,
+    text: excerpt,
+    words: kept.map((w) => w.word),
+  };
+}
+
 // The speaker resource limits a single list to 5000 rows. Split saturated
 // windows, deduplicating intervals that straddle a boundary.
 export async function listSpeakerTurns<T extends { _id: unknown }>(

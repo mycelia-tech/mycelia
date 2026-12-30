@@ -14,7 +14,7 @@ import { planRecordingTranslation } from "@/lib/jobs/recording-translation.ts";
 import { localizeAutoHeadings } from "@/lib/jobs/recording-language.ts";
 import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
-import { wordPieces } from "@myceliasdk/word-alignment.ts";
+import { clipTranscriptSegment } from "@myceliasdk/word-alignment.ts";
 import { zDateOrString, zObjectId } from "@myceliasdk/zod-json-schema.ts";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
 import type { MongoRequest, MongoResponse } from "@/lib/mongo/core.server.ts";
@@ -366,57 +366,21 @@ export function selectSummaryUtterances(
     if (!(docStart < rangeEnd && docEnd > rangeStart && docStart < docEnd)) {
       continue;
     }
-    const lower = Math.max(docStart, rangeStart);
-    const upper = Math.min(docEnd, rangeEnd);
-    const absolute = (seconds: number) =>
-      Number.isFinite(seconds) ? Math.trunc(docStart + seconds * 1000) : NaN;
     const segments = doc.segments?.length ? doc.segments : [{ text: doc.text }];
     for (const segment of segments) {
-      let text = segment.text?.trim();
-      if (!text || isSubtitleCreditArtifact(text)) continue;
-
-      let from = docStart;
-      let to = docEnd;
-      if (segment.start != null || segment.end != null) {
-        if (segment.start == null || segment.end == null) continue;
-        from = absolute(segment.start);
-        to = absolute(segment.end);
-      }
-      if (!(from < to && from < upper && to > lower)) continue;
-
-      const words = segment.words ?? [];
-      if (
-        from < lower || to > upper ||
-        words.some((w) =>
-          !(absolute(w.start) >= lower && absolute(w.end) <= upper)
-        )
-      ) {
-        // As in meeting export, use the edited text only if every piece
-        // still aligns. Clamping a timestamp alone leaks out-of-clip speech.
-        const pieces = wordPieces(
-          text,
-          words.map((w) => w.word ?? w.text ?? ""),
-        );
-        if (!pieces) continue;
-        const kept = words.flatMap((w, i) => {
-          const a = absolute(w.start);
-          const b = absolute(w.end);
-          return a >= lower && a < b && b <= upper
-            ? [{ start: a, end: b, text: pieces[i] }]
-            : [];
-        });
-        if (!kept.length) continue;
-        text = kept.map((w) => w.text).join("").trim();
-        from = kept[0].start;
-        to = kept[kept.length - 1].end;
-        if (!text || !(from < to) || isSubtitleCreditArtifact(text)) continue;
-      }
+      if (!segment.text || isSubtitleCreditArtifact(segment.text.trim())) continue;
+      const excerpt = clipTranscriptSegment(
+        segment,
+        { start: docStart, end: docEnd },
+        { start: rangeStart, end: rangeEnd },
+      );
+      if (!excerpt || isSubtitleCreditArtifact(excerpt.text)) continue;
       selected.push({
         _id: doc._id,
         ...(doc.asrVersion ? { asrVersion: doc.asrVersion } : {}),
-        start: from,
-        end: to,
-        text,
+        start: excerpt.start,
+        end: excerpt.end,
+        text: excerpt.text,
       });
     }
   }
