@@ -1,7 +1,8 @@
 import { expect } from "@std/expect";
 import { Auth } from "@/lib/auth/core.server.ts";
 import { withFixtures } from "@/tests/fixtures.server.ts";
-import { getConfigResource as getConfigResourceFn } from "@/lib/config/resource.server.ts";
+import { stub } from "@std/testing/mock";
+import { ConfigResource, getConfigResource as getConfigResourceFn } from "@/lib/config/resource.server.ts";
 import { ServerConfig } from "@myceliasdk/config.ts";
 
 async function getConfigResource(auth: Auth) {
@@ -105,6 +106,36 @@ Deno.test(
     await expect(
       resource({ action: "patch", updates: { diarizationMode: "invalid" } }),
     ).rejects.toThrow();
+  }),
+);
+
+Deno.test(
+  "an unrelated patch based on a stale read preserves the last mode",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
+    const config = await getConfigResource(admin);
+    await config({ action: "patch", path: "workers.diarization", updates: { paused: true } });
+    await config({ action: "patch", updates: { diarizationMode: "eco" } });
+    const before = await config({ action: "get" }) as ServerConfig;
+    await config({ action: "patch", updates: { diarizationMode: "turbo" } });
+
+    // Simulate a concurrent patch which read Eco just before Turbo committed.
+    const pending = new ConfigResource();
+    using _stale = stub(
+      pending as unknown as { getResolvedConfig(): Promise<ServerConfig> },
+      "getResolvedConfig",
+      () => Promise.resolve(structuredClone(before)),
+    );
+    await pending.use({ action: "patch", path: "features", updates: {
+      enable_speaker_identification: true,
+    } }, admin);
+    await pending.use({ action: "patch", updates: {
+      workers: { diarization: { paused: true, concurrency: 2 } },
+    } }, admin);
+    expect(await config({ action: "get" })).toMatchObject({
+      diarizationMode: "turbo",
+      features: { enable_speaker_identification: true },
+      workers: { diarization: { concurrency: 2 } },
+    });
   }),
 );
 
