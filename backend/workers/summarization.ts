@@ -112,6 +112,19 @@ export const schema = z.object({
 
 export type SummarizationJobData = z.infer<typeof schema>;
 
+// Older clips can contain ISO strings instead of BSON dates. Invalid values
+// should skip that clip, not abort the entire pending-work query.
+function conversationBoundary(path: string) {
+  return {
+    $convert: {
+      input: { $cond: [{ $isArray: path }, { $first: path }, null] },
+      to: "date",
+      onError: null,
+      onNull: null,
+    },
+  };
+}
+
 export function buildSummarizationPendingQuery({
   now = new Date(),
   claimStaleMs = getJobTimeoutMs(name, {}),
@@ -124,8 +137,23 @@ export function buildSummarizationPendingQuery({
   return {
     isConversation: true,
     "summaries.0.date": { $exists: false },
-    "timeRanges.0": { $exists: true },
+    // Filter before the sorted batch limit. A page of newly opened or
+    // malformed conversations must not starve older, complete recordings.
+    "timeRanges.0.start": { $exists: true },
+    "timeRanges.0.end": { $exists: true },
     "timeRanges.1": { $exists: false },
+    $expr: {
+      $let: {
+        vars: {
+          start: conversationBoundary("$timeRanges.start"),
+          end: conversationBoundary("$timeRanges.end"),
+        },
+        in: { $and: [
+          { $ne: ["$$start", null] },
+          { $lt: ["$$start", "$$end"] },
+        ] },
+      },
+    },
     $and: [{
       $or: [
         { _summarizationClaim: { $exists: false } },
@@ -1550,6 +1578,8 @@ const capability: JobCapability = {
           "isConversation",
           "timeRanges",
           "timeRanges.0",
+          "timeRanges.0.start",
+          "timeRanges.0.end",
           "timeRanges.1",
           "summaries",
           "summaries.0",

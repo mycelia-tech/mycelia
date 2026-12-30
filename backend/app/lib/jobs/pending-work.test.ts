@@ -50,6 +50,9 @@ for (
     [summarization, "objects", [
       "isConversation",
       "timeRanges",
+      "timeRanges.0",
+      "timeRanges.0.start",
+      "timeRanges.0.end",
       "timeRanges.1",
       "summaries",
       "summaries.0.date",
