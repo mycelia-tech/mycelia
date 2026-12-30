@@ -13,6 +13,7 @@ import { DEFAULT_JOB_TIMEOUT_MS, getJobTimeoutMs } from "./job-timeouts.ts";
 import { getRedisConnectedForMs } from "@/lib/redis.ts";
 import { isJobRunningLocally, jobExecutionElapsedMs } from "./processor.ts";
 import { canTrustMissingQueueRecords } from "./orphan-reaper.ts";
+import { cancelExpiredJobIfUnlocked } from "./timeout-reaper.ts";
 import { releaseStaleAudioChunkClaims } from "./audio-claim-reaper.ts";
 import { releaseCompletedSummarizationClaims } from "./summarization-claim-reaper.ts";
 import {
@@ -281,34 +282,15 @@ export class MaintenanceManager {
 
       const queue = getQueue(jobType);
       try {
-        const removed = await queue.remove(jobId);
-        if (removed === 0) {
-          console.warn(
-            `[MaintenanceManager] Job ${jobId} in ${jobType} could not be removed (locked).`,
-          );
-        }
+        if (!await cancelExpiredJobIfUnlocked(queue, mongo, job)) continue;
       } catch (err) {
         console.warn(
-          `[MaintenanceManager] Failed to remove job ${jobId} from ${jobType}: ${
+          `[MaintenanceManager] Failed to expire job ${jobId} in ${jobType}: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
+        continue;
       }
-
-      await mongo({
-        action: "updateOne",
-        collection: "jobs",
-        query: { _id: new ObjectId(jobId), state: "active" },
-        update: {
-          $set: {
-            state: "cancelled",
-            cancelReason: "timeout",
-            failedReason: "timeout",
-            finishedAt: new Date(),
-            updatedAt: new Date(),
-          },
-        },
-      });
 
       await publishJobUpdate(jobId, jobType, "job.state", {
         state: "cancelled",
