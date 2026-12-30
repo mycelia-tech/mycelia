@@ -4,7 +4,7 @@ import { normalizeObjectId } from "@/lib/diarization";
 import { buildSpeakerProfileDirectory } from "@/lib/speakerIdentityDisplay";
 import { loadVoiceProfiles, voiceIdentityKeys } from "@/lib/voiceIdentity";
 import { speakerLines, type Word } from "@/lib/asrTurns";
-import { turnMarginMs } from "@myceliasdk/word-alignment.ts";
+import { clipTranscriptSegment, turnMarginMs } from "@myceliasdk/word-alignment.ts";
 import { turnNumbers, conversationTurnLabel, overlappingSpeakerTurns, loadConversationTurns, loadConversationCoverage, conversationProcessingStatus } from "@/lib/conversationSpeakers";
 import { hasActiveDiarizationCoverage } from "@/lib/diarizationCoverage";
 import { Link } from "react-router-dom";
@@ -53,6 +53,7 @@ interface TranscriptionDoc {
   original?: unknown;
   original_id?: unknown;
   start: Date;
+  end: Date;
   segments: TranscriptSegment[];
 }
 
@@ -321,7 +322,7 @@ export function ObjectPlayerTranscript({ showSpeakers = false, timeRange, height
           options: {
             sort: { start: 1 }, limit: 5000,
             projection: {
-              _id: 0, start: 1, original: 1, original_id: 1,
+              _id: 0, start: 1, end: 1, original: 1, original_id: 1,
               "segments.start": 1, "segments.end": 1, "segments.text": 1,
               "segments.words": 1,
             },
@@ -329,19 +330,28 @@ export function ObjectPlayerTranscript({ showSpeakers = false, timeRange, height
         });
 
         const rendered: RenderSegment[] = [];
+        const clip = { start: +startDate, end: +endDate };
         for (const doc of docs) {
-          for (const s of doc.segments || []) {
-            const absStart = new Date(new Date(doc.start).getTime() + s.start * 1000);
-            const absEnd = new Date(new Date(doc.start).getTime() + s.end * 1000);
-            if (absEnd > startDate && absStart < endDate) {
-              rendered.push({
-                segment: s, base: +new Date(doc.start),
-                source: normalizeObjectId(doc.original_id ?? doc.original),
-                time: absStart,
-                endTime: absEnd,
-                text: (s.text || "").replace(/\n/g, " ").trim(),
-              });
-            }
+          const base = +new Date(doc.start);
+          const transcript = { start: base, end: +new Date(doc.end) };
+          for (const part of doc.segments || []) {
+            // Filter words before speaker grouping. A label or a missing
+            // turn must never reintroduce speech outside the selected clip.
+            const excerpt = clipTranscriptSegment(part, transcript, clip);
+            if (!excerpt) continue;
+            rendered.push({
+              segment: {
+                start: (excerpt.start - base) / 1000,
+                end: (excerpt.end - base) / 1000,
+                text: excerpt.text,
+                words: excerpt.words,
+              },
+              base,
+              source: normalizeObjectId(doc.original_id ?? doc.original),
+              time: new Date(excerpt.start),
+              endTime: new Date(excerpt.end),
+              text: excerpt.text.replace(/\n/g, " "),
+            });
           }
         }
 
