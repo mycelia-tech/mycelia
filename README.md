@@ -290,17 +290,21 @@ Click the icon next to the saved title to change it.
 - **Copy Markdown** and **Download .md** export the displayed summary with
   its title and links back to Mycelia. Personal notes and other versions stay
   out of the export. Opening transcript links requires access to the server.
-- On a single clip, **Regenerate** adds a version. Add optional notes about names, the agenda
+- Save a new conversation before generating its first summary. On a single
+  clip, **Regenerate** adds a version. Add optional notes about names, the agenda
   or what to focus on. These go to the selected model with the transcript
   and stay with that version. Review suggested tasks before acting on them.
 - For a conversation with multiple clips, use **Export meeting** to prepare
   a new recap across the selection. Automatic summaries skip multi-clip
   conversations so that speech in gaps stays out of the prompt.
   A saved note used as a text recap omits the internal transcript links.
+  Reopening a meeting recap preserves your plain text, including formulas.
 - Summary comparison (side-by-side, star/favorite).
 - Conversation bounds follow the selected transcript segments. Summaries use the
   speech within those bounds and quote an isolated utterance of up to three
-  words directly with the default settings. Historical subtitle-credit errors
+  words directly with the default settings. At a clip boundary, a phrase
+  without reliable word times may be omitted to keep other speech private.
+  Historical subtitle-credit errors
   can be previewed and repaired [one conversation at a time](DEVELOPMENT.md#repair-a-sparse-conversation).
 - In `/summaries`, combine **Last X** (optional, 1–10,000) with a generated-date
   **Period**, or use either filter alone. The page shows matching summaries and

@@ -5,11 +5,13 @@
 ### Audio processing and recovery
 
 - Retain the FLAC file transport and upload deadlines from rc.1 together with the meeting icons from rc.2. Provider failures now include the HTTP status even for an empty response. The optional GigaAM Live adapter is separate from the file worker and does not switch existing profiles.
+- Check pending audio work on relevant database changes. Newly arriving speech chunks no longer pull earlier speech into a second recognition request. HTTP 429 and server errors pause new jobs for the affected STT profile for five minutes.
 - Limit background Deno processes across queues with `JOB_PROCESS_LIMIT`. The default is four in development and unlimited in production. Diarization now bounds candidate reads and speaker indexing reuses published partitions for ordinary appends.
 - Refresh the pending classification indicator on nested edits, including classifications without a type flag. Repeated star edits preserve the latest summary history, and transcript links no longer remove the words in their labels.
 
 ### Recording Notes
 
+- Save a new conversation before generating a summary. Long clips include transcripts beyond the first 1,000 records. At a clip boundary only aligned words inside the selection can enter the note. Reopening a plain meeting recap preserves formulas and literal formatting.
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
 - Open a timestamp to check a point against the current transcript. The model chooses the supporting lines, so verify important decisions and deadlines before acting on them.
 - Regenerate a single clip without losing earlier summaries or stars. Add up to 4,000 characters of context, such as name spellings or an agenda. Automatic summaries and bulk reruns skip conversations with several clips to keep speech in the gaps private. Use **Export meeting** for these conversations. Text recaps omit internal transcript links from saved notes.

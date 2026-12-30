@@ -1362,6 +1362,10 @@ Set it in `.env` and recreate the backend to override the default. Use 0 or an
 integer of at least 2. Per-worker concurrency and provider limits still apply.
 BullMQ can report more active jobs than child processes because it renews the
 locks of jobs waiting for a slot. The local timeout starts on admission.
+Maintenance cancels an expired attempt only after BullMQ allows its removal.
+Sequence creation runs one job at a time across backend replicas. A single
+new speech chunk can include the preceding chunk only when it is present,
+unassigned and confirmed silent. Long sequences retain their split overlap.
 Admission follows arrival order except that media recognition coordinators
 leave a slot for work they depend on. Other backend replicas, HTTP requests,
 manifest discovery, and health checks are outside this cap.
@@ -1841,7 +1845,10 @@ which statements each line supports, so verify important claims against speech.
 Optional `recordingNotes` are limited to 4,000 characters and one recording or
 range. Entering notes requests inference even on short clips. They are stored
 with the job and summary, separate from the system prompt. Batch jobs never
-inherit them. Worker settings reject `recordingNotes`, `objectId`, `start`, and
+inherit them. The object form requires a saved conversation before generation.
+For long recordings the worker pages transcripts by start time and ID. At
+a cut it uses only whole words that still align with the edited segment.
+Without that evidence it skips the crossing segment. Worker settings reject `recordingNotes`, `objectId`, `start`, and
 `end` for summarization. Both enqueue and execution ignore legacy defaults for
 these fields. Manual regeneration appends a version and keeps previous stars.
 Jobs targeting an object require one clip. Explicit bounds must fit inside it.
@@ -1855,8 +1862,17 @@ ID or unambiguous legacy timestamp. Object updates check the version at the Mong
 On a conflict the worker tries once to append to the latest history, reusing
 the existing response without calling the model again.
 
-Extraction and summarization triggers run every five minutes. Source failures
-are retained and retried with bounded exponential backoff:
+Mongo change metadata triggers indexed checks for pending audio and summary
+jobs. The default polling fallback runs every five minutes. After an STT
+profile returns HTTP 429 or 5xx, new transcription jobs avoid that profile
+for five minutes. The backend shares this pause through Redis. If no eligible
+profile remains, a one-minute health timer rechecks for pending work even
+when polling is disabled. The pause does not replay an audio request or
+change the retry delay of the failed sequence. `force` and `cursor` on a
+speaker source index rebuild apply only to the individual job.
+
+Extraction and summarization retain failed sources and retry them with
+bounded exponential backoff:
 
 - conversation extraction: 5 minutes, increasing up to 6 hours;
 - summarization content-filter failures: 15 minutes, increasing up to 24 hours;
