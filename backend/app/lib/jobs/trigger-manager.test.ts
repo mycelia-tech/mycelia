@@ -3,12 +3,29 @@ import { stub } from "@std/testing/mock";
 import {
   acquireTriggerRun,
   buildTriggeredJobData,
+  enqueueDiarizationSlot,
   getDiarizatorTriggerFreeSlots,
   getTriggerFreeSlots,
   isCapacityBlockedEnqueueError,
   isHealthBlockedEnqueueError,
   TriggerManager,
 } from "./trigger-manager.ts";
+import { NoRecordingAvailable } from "./diarization-dispatch.ts";
+
+Deno.test("a racing admission retries only a different campaign and only once", async () => {
+  for (const replacement of ["A", "B"]) {
+    const tried: unknown[] = [];
+    await expect(enqueueDiarizationSlot(
+      { campaignId: "A" },
+      () => Promise.resolve({ campaignId: replacement }),
+      (job) => {
+        tried.push(job.campaignId);
+        return Promise.reject(new NoRecordingAvailable());
+      },
+    )).rejects.toBeInstanceOf(NoRecordingAvailable);
+    expect(tried).toEqual(replacement === "A" ? ["A"] : ["A", "B"]);
+  }
+});
 
 Deno.test("overlapping triggers cannot reserve the same worker slots", () => {
   const inFlight = new Set<string>();

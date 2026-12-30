@@ -43,6 +43,23 @@ export async function buildTriggeredJobData(
   };
 }
 
+// A competing manual job can take the last recording between selection
+// and admission. Try one different campaign before deferring the refill.
+export async function enqueueDiarizationSlot<T>(
+  selected: Record<string, unknown>,
+  reselect: () => Promise<Record<string, unknown>>,
+  enqueue: (data: Record<string, unknown>) => Promise<T>,
+): Promise<T> {
+  try {
+    return await enqueue(selected);
+  } catch (error) {
+    if (!(error instanceof NoRecordingAvailable)) throw error;
+    const next = await reselect();
+    if (next.campaignId === selected.campaignId) throw error;
+    return await enqueue(next);
+  }
+}
+
 export function isHealthBlockedEnqueueError(message: string): boolean {
   return message.includes("health check") ||
     message.includes("No healthy STT provider profiles are available") ||
@@ -470,21 +487,22 @@ export class TriggerManager {
           },
         });
       };
+      const reselect = () =>
+        buildTriggeredJobData(implementation, payload, reason, mongo, triggeredJobData);
+      const enqueue = (data: Record<string, unknown>) =>
+        enqueueJob(data as any, enqueueOptions);
       let enqueued = 0;
       for (let index = 0; index < freeSlots; index += 1) {
         try {
-          // A queued lease can exhaust a campaign even before Python
-          // claims its first chunk. Re-evaluate the next independent slot.
-          const selection = diarizatorRuntime && index > 0
-            ? await buildTriggeredJobData(
-              implementation,
-              payload,
-              reason,
-              mongo,
-              triggeredJobData,
+          // Each queued lease can exhaust its campaign before Python
+          // claims the first chunk. Re-evaluate every independent slot.
+          const job = diarizatorRuntime
+            ? await enqueueDiarizationSlot(
+              index === 0 ? triggeredJobData : await reselect(),
+              reselect,
+              enqueue,
             )
-            : triggeredJobData;
-          const job = await enqueueJob(selection as any, enqueueOptions);
+            : await enqueue(triggeredJobData);
           enqueued += 1;
           if (
             reservedIdentityJobId && String(job.id) !== reservedIdentityJobId

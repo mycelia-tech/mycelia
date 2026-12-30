@@ -12,7 +12,10 @@ import {
 } from "@/lib/jobs/queue.ts";
 import { releaseStaleAudioChunkClaims } from "@/lib/jobs/audio-claim-reaper.ts";
 import { processJob } from "@/lib/jobs/processor.ts";
-import { triggerManager } from "@/lib/jobs/trigger-manager.ts";
+import {
+  enqueueDiarizationSlot,
+  triggerManager,
+} from "@/lib/jobs/trigger-manager.ts";
 import { invalidateExternalServicesHealthCache } from "@/lib/jobs/service-health.ts";
 import "@/lib/jobs/tests/fixtures.ts";
 import diarization from "#/workers/diarization.ts";
@@ -111,10 +114,24 @@ Deno.test(
     expect(await diarization.hasPendingWork!({ mongo, reason: "startup" })).toBe(true);
     const next = await select(selected);
     expect(next.campaignId).toBe("older");
-    const second = await reserveRecording(
-      mongo, { ...archive, ...next }, "second", "queued", 2,
+    // The manual reservation won after preflight. Try the stale selection
+    // against the actual admission path, then reselect in the same slot.
+    const attempts: unknown[] = [];
+    const second = await enqueueDiarizationSlot(
+      selected,
+      async () => await select(selected),
+      (data) => {
+        attempts.push(data.campaignId);
+        return enqueueReservedRecording(
+          mongo, { ...archive, ...data }, "second", 2, async () => data.campaignId,
+        );
+      },
     );
-    expect(second?.originalId).toEqual(older.original_id);
+    expect(attempts).toEqual(["fresh", "older"]);
+    expect(second).toBe("older");
+    const occupied = await db.collection("diarization_recording_leases")
+      .findOne({ jobId: "second" });
+    expect(occupied?._id).toEqual(older.original_id);
     expect(await diarization.hasPendingWork!({ mongo, reason: "startup" })).toBe(false);
     expect(await campaigns.countDocuments({ status: "running" })).toBe(2);
     await releaseRecording(mongo, lease!);
