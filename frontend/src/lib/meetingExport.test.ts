@@ -6,6 +6,7 @@ import {
   savedRecaps,
 } from "./meetingExport";
 import { api } from "./api";
+import { applySummaryStars, summaryStarEdits } from "./summaryHistory";
 vi.mock("./api", () => ({ api: { callResource: vi.fn() } }));
 const times = [{ start: 1000, end: 2000 }, { start: 8000, end: 10000 }];
 const item = {
@@ -18,6 +19,33 @@ const item = {
   summaries: [{ text: "Includes an unselected gap" }],
 };
 describe("Meeting export", () => {
+  it("exports the latest note after removing A, selecting B and removing B before one save", () => {
+    const a = { text: "Old", jobId: "a", date: new Date(0), starred: true };
+    const b = { text: "New", jobId: "b", date: new Date(1), starred: false };
+    const original = [a, b];
+    const edits = summaryStarEdits(original, 0);
+    edits.push(...summaryStarEdits(applySummaryStars(original, edits)!, 1));
+    expect(applySummaryStars(original, edits)!.map((s) => s.starred)).toEqual([false, true]);
+    edits.push(...summaryStarEdits(applySummaryStars(original, edits)!, 1));
+    const saved = applySummaryStars(original, edits)!;
+    expect(saved.map((s) => s.starred)).toEqual([false, false]);
+    expect(savedRecaps([{ ...item, timeRanges: item.timeRanges.slice(0, 1), summaries: saved }], times))
+      .toBe("Meeting\nNew");
+    expect(a.starred).toBe(true);
+    const c = { ...b, jobId: "c", starred: true };
+    expect(applySummaryStars([{ ...a, starred: false }, b, c], edits)?.at(-1)).toEqual(c);
+    expect(applySummaryStars([b], edits)).toBeUndefined();
+  });
+
+  it("does not restore a displaced favorite after toggling another version twice", () => {
+    const history = [
+      { date: new Date(0), starred: true },
+      { date: new Date(1), starred: false },
+    ];
+    const edits = summaryStarEdits(history, 1);
+    edits.push(...summaryStarEdits(applySummaryStars(history, edits)!, 1));
+    expect(applySummaryStars(history, edits)?.some((s) => s.starred)).toBe(false);
+  });
   it("opens every range, trims boundaries and omits summaries covering unselected speech", () => {
     expect(meetingLink([item])).toBe(
       "/audio/export?start=1000&end=10000&ids=id",

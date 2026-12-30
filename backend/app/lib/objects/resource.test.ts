@@ -184,6 +184,40 @@ Deno.test(
 );
 
 Deno.test(
+  "history records the version written even when a second edit precedes the refresh",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    const objects = await getObjectsResource(admin);
+    const { insertedId } = await objects({ action: "create", object: { name: "Before" } });
+    const id = insertedId.toString();
+    // Insert the second writer between the CAS and the read of the current
+    // document, without timing assumptions. Restore the driver in all cases.
+    const prototype = Object.getPrototypeOf(db.collection("objects"));
+    const update = prototype.updateOne;
+    let advanced = false;
+    prototype.updateOne = async function (...args: any[]) {
+      const result = await update.apply(this, args);
+      if (this.collectionName === "objects" && args[0]._id?.toString() === id &&
+        args[0].version === 1 && result.matchedCount === 1) {
+        const second = await update.call(this, { _id: insertedId, version: 2 }, {
+          $set: { name: "After", version: 3 },
+        });
+        advanced = second.matchedCount === 1;
+      }
+      return result;
+    };
+    try {
+      await objects({ action: "update", id, version: 1, field: "summaries", value: [] });
+    } finally {
+      prototype.updateOne = update;
+    }
+    expect(advanced).toBe(true);
+    const history = await objects({ action: "getHistory", id });
+    expect(history.find((row: any) => row.field === "summaries")?.version).toBe(2);
+    expect((await objects({ action: "get", id })).version).toBe(3);
+  }),
+);
+
+Deno.test(
   "a racing name edit cannot roll back the version protecting summaries",
   withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
     const objects = await getObjectsResource(admin);

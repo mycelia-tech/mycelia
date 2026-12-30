@@ -28,6 +28,33 @@ export function applySummaryStar<T extends StarTarget>(
   });
 }
 
+type SummaryStarChange = ReturnType<typeof summaryStarChange>;
+
+// Record which visible favorite a selection displaced. If the user later
+// removes that selection, a different favorite from another tab must survive.
+export function summaryStarEdits(history: StarTarget[], index: number): SummaryStarChange[] {
+  const target = history[index];
+  if (!target) return [];
+  const displaced = target.starred ? [] : history.filter((s) => s.starred);
+  return [...displaced.map(summaryStarChange), summaryStarChange(target)];
+}
+
+export function applySummaryStars<T extends StarTarget>(
+  history: T[] | undefined,
+  edits: readonly SummaryStarChange[],
+): T[] | undefined {
+  // Apply all explicit removals, but only the final selection is allowed to
+  // displace a newly starred version. A missing target invalidates the edit.
+  let result = history;
+  for (const [index, edit] of edits.entries()) {
+    if (!edit.starred || index === edits.length - 1) {
+      result = applySummaryStar(result, edit);
+      if (!result) return;
+    }
+  }
+  return result;
+}
+
 export type SummaryHistoryFilters = {
   start?: string;
   end?: string;

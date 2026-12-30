@@ -78,26 +78,51 @@ function stripTranscriptDestinations(text: string): string {
   if (!text.includes("[") && !text.includes("<")) return text;
   const root = fromMarkdown(text);
   type Node = typeof root | (typeof root.children)[number];
+  const references = new Set<string>();
   const edits: { start: number; end: number; label: string }[] = [];
+  function isTranscript(url: string) {
+    try {
+      return /^\/transcript\/?$/i.test(new URL(url, "https://localhost/").pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  // A reference can precede its definition, including inside a quote.
+  function collect(node: Node) {
+    if (node.type === "definition" && isTranscript(node.url)) {
+      references.add(node.identifier);
+    }
+    if ("children" in node) node.children.forEach(collect);
+  }
+  collect(root);
+
   function walk(node: Node) {
-    if ("url" in node && node.position) {
-      let path = "";
-      try {
-        path = new URL(node.url, "https://localhost/").pathname;
-      } catch {
-        // Invalid URLs cannot be Mycelia transcript links.
-      }
-      if (/^\/transcript\/?$/i.test(path)) {
-        const { start, end } = node.position;
-        if (start.offset != null && end.offset != null) {
-          // Preserve a speech marker inside an inline link for local resolution.
-          const raw = text.slice(start.offset, end.offset);
-          const label = node.type === "link"
-            ? raw.match(/^\[S\d+(?:[ \t]*,[ \t]*S\d+)*\]/i)?.[0] ?? ""
-            : "";
-          edits.push({ start: start.offset, end: end.offset, label });
-          return;
+    const remove = "url" in node
+      ? isTranscript(node.url)
+      : "identifier" in node && references.has(node.identifier);
+    if (remove && node.position) {
+      const { start, end } = node.position;
+      if (start.offset != null && end.offset != null) {
+        // Keep the original label, including emphasis and escaped brackets.
+        // Only source IDs retain brackets for the local citation resolver.
+        if (
+          (node.type === "link" || node.type === "linkReference") &&
+          text[start.offset] === "[" && node.children.length
+        ) {
+          const first = node.children[0].position?.start.offset;
+          const last = node.children.at(-1)?.position?.end.offset;
+          if (first != null && last != null) {
+            const isSource = /^S\d+(?:[ \t]*,[ \t]*S\d+)*$/i.test(text.slice(first, last));
+            edits.push({ start: start.offset, end: first, label: isSource ? "[" : "" });
+            node.children.forEach(walk);
+            edits.push({ start: last, end: end.offset, label: isSource ? "]" : "" });
+            return;
+          }
         }
+        const label = node.type === "image" || node.type === "imageReference" ? node.alt ?? "" : "";
+        edits.push({ start: start.offset, end: end.offset, label });
+        return;
       }
     }
     if ("children" in node) node.children.forEach(walk);
@@ -109,7 +134,7 @@ function stripTranscriptDestinations(text: string): string {
   // A definition immediately after prose is parsed as plain text. Avoid
   // leaving it as an apparent destination when pasting into other editors.
   return text.replace(
-    /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\n]*/gim,
+    /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\s>]*>?/gim,
     "",
   );
 }

@@ -347,23 +347,21 @@ export function ObjectForm(
   >("string");
   const [showAddField, setShowAddField] = useState(false);
   const [isSummarizeOpen, setIsSummarizeOpen] = useState(false);
+  const summaryRange = !hideSummary && object.isConversation && object.timeRanges?.length === 1
+    ? object.timeRanges[0]
+    : undefined;
   const [selectedSummary, setSelectedSummary] = useState<any>(null);
 
   const updateField = (field: string, value: any) => {
     if (field.includes(".")) {
+      const top = field.split(".")[0];
       const updated = setNestedValue(object, field, value);
-      if (onUpdate) {
-        onUpdate(updated as Partial<ObjectFormData>);
-      } else if (onFieldUpdate) {
-        const topLevelKey = field.split(".")[0];
-        onFieldUpdate(topLevelKey, updated[topLevelKey]);
-      }
+      // A nested custom field must not send the entire object back as edits.
+      void onUpdate({ [top]: updated[top] ?? null });
+    } else if (onFieldUpdate) {
+      onFieldUpdate(field, value);
     } else {
-      if (onFieldUpdate) {
-        onFieldUpdate(field, value);
-      } else if (onUpdate) {
-        onUpdate({ [field]: value } as Partial<ObjectFormData>);
-      }
+      void onUpdate({ [field]: value } as Partial<ObjectFormData>);
     }
   };
 
@@ -415,17 +413,7 @@ export function ObjectForm(
       value = newFieldValue;
     }
 
-    if (newFieldName.includes(".")) {
-      const updated = setNestedValue(object, newFieldName, value);
-      if (onUpdate) {
-        onUpdate(updated as Partial<ObjectFormData>);
-      } else if (onFieldUpdate) {
-        const topLevelKey = newFieldName.split(".")[0];
-        onFieldUpdate(topLevelKey, updated[topLevelKey]);
-      }
-    } else {
-      updateField(newFieldName, value);
-    }
+    updateField(newFieldName, value);
 
     setNewFieldName("");
     setNewFieldValue("");
@@ -434,22 +422,7 @@ export function ObjectForm(
   };
 
   const handleDeleteCustomField = (fieldName: string) => {
-    if (fieldName.includes(".")) {
-      const updated = setNestedValue(object, fieldName, null);
-      if (onUpdate) {
-        onUpdate(updated as Partial<ObjectFormData>);
-      } else if (onFieldUpdate) {
-        const topLevelKey = fieldName.split(".")[0];
-        const topLevelValue = updated[topLevelKey];
-        if (topLevelValue !== undefined) {
-          onFieldUpdate(topLevelKey, topLevelValue);
-        } else {
-          onFieldUpdate(topLevelKey, null);
-        }
-      }
-    } else {
-      updateField(fieldName, null);
-    }
+    updateField(fieldName, null);
   };
 
   return (
@@ -486,15 +459,17 @@ export function ObjectForm(
         />
       )}
 
-      <SummarizeDialog
-        open={isSummarizeOpen}
-        onOpenChange={setIsSummarizeOpen}
-        startDate={object.timeRanges?.[0]?.start || new Date()}
-        endDate={object.timeRanges?.[0]?.end || new Date()}
-        objectId={object._id?.toString()}
-        title="Summarize Conversation"
-        description="Generate a summary for this conversation based on its time range."
-      />
+      {summaryRange?.start && summaryRange.end && (
+        <SummarizeDialog
+          open={isSummarizeOpen}
+          onOpenChange={setIsSummarizeOpen}
+          startDate={summaryRange.start}
+          endDate={summaryRange.end}
+          objectId={object._id?.toString()}
+          title="Summarize Conversation"
+          description="Generate a summary for this conversation based on its time range."
+        />
+      )}
 
       <Dialog open={selectedSummary !== null} onOpenChange={(open) => !open && setSelectedSummary(null)}>
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
@@ -1317,7 +1292,7 @@ export function ObjectForm(
           Add Time Range
         </Button>
 
-        {object.isConversation && object.timeRanges?.[0]?.start && object.timeRanges?.[0]?.end && (
+        {summaryRange?.start && summaryRange.end && (
           <Button
             variant="outline"
             size="sm"

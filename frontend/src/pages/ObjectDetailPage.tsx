@@ -58,7 +58,7 @@ import { MetadataDisplay } from "@/components/MetadataDisplay";
 import { ObjectLocationSection } from "@/components/location/ObjectLocationSection";
 import { ObjectPlayerTranscript } from "@/components/ObjectPlayerTranscript";
 import { TimeRangeEditDialog } from "@/components/TimeRangeEditDialog";
-import { applySummaryStar, summaryStarChange } from "@/lib/summaryHistory";
+import { applySummaryStars, summaryStarEdits } from "@/lib/summaryHistory";
 import { SummarySection } from "@/components/SummarySection";
 import { Markdown } from "@/components/Markdown";
 import {
@@ -469,7 +469,7 @@ const ObjectDetailPage = () => {
       try {
         // Regeneration can append versions while an edit is waiting to be saved.
         const value = field === "summaries"
-          ? applySummaryStar(latest.summaries, change)
+          ? applySummaryStars(latest.summaries, change)
           : change;
         if (field === "summaries" && !value) {
           throw new Error("The selected summary is no longer available");
@@ -487,7 +487,15 @@ const ObjectDetailPage = () => {
         successCount++;
         // Clear this field from pending
         setPendingChanges((prev) => {
-          if (prev[field] !== change) return prev;
+          if (prev[field] !== change) {
+            // Edits made during a save are a suffix of the submitted list.
+            const current = prev[field];
+            if (field === "summaries" && current?.length > change.length &&
+              change.every((edit: unknown, i: number) => edit === current[i])) {
+              return { ...prev, summaries: current.slice(change.length) };
+            }
+            return prev;
+          }
           const { [field]: _, ...rest } = prev;
           return rest;
         });
@@ -520,7 +528,8 @@ const ObjectDetailPage = () => {
   const handleFieldUpdate = useCallback((field: string, value: any) => {
     if (!object || !id) return;
 
-    // Update pendingChanges immediately for instant visual feedback
+    // Summary edits use only version identities, never a form snapshot.
+    if (field === "summaries") return;
     setPendingChanges((prev) => ({ ...prev, [field]: value }));
 
     if (autoSave) {
@@ -530,11 +539,16 @@ const ObjectDetailPage = () => {
 
   // Keep the intent, never a snapshot of the entire history.
   const displayedSummaries = pendingChanges.summaries
-    ? applySummaryStar(object?.summaries, pendingChanges.summaries) ?? object?.summaries
+    ? applySummaryStars(object?.summaries, pendingChanges.summaries) ?? object?.summaries
     : object?.summaries;
   const handleStarSummary = (index: number) => {
-    const selected = displayedSummaries?.[index];
-    if (selected) handleFieldUpdate("summaries", summaryStarChange(selected));
+    if (!displayedSummaries?.[index]) return;
+    const edits = summaryStarEdits(displayedSummaries, index);
+    setPendingChanges((prev) => ({
+      ...prev,
+      summaries: [...(prev.summaries ?? []), ...edits],
+    }));
+    if (autoSave) scheduleAutoSave();
   };
 
   // Manual save - saves immediately
@@ -1326,4 +1340,8 @@ const ObjectDetailPage = () => {
   );
 };
 
-export default ObjectDetailPage;
+// Pending edits and timers belong to exactly one object.
+export default function ObjectDetailRoute() {
+  const { id } = useParams<{ id: string }>();
+  return <ObjectDetailPage key={id} />;
+}

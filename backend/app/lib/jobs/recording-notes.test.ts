@@ -251,3 +251,21 @@ Deno.test("translation never lets a returned phrase rewrite another line or mark
     note: "We need the смета. [S1]",
   });
 });
+
+Deno.test("removing an untrusted destination preserves prose, emphatic negation and source IDs", () => {
+  const url = "/transcript?start=1&end=2";
+  const link = (text: string) => linkRecordingSources(text, speech, new Date(1000));
+  for (const [input, expected] of [
+    ["Мы [не](" + url + ") согласны", "Мы не согласны"],
+    ["Мы [**не**](" + url + ") согласны", "Мы **не** согласны"],
+    ["[Запуск в пятницу](&#47;transcript?start=1&end=2)", "Запуск в пятницу"],
+    ["[do *not* ship](<" + url + '> "caption")', "do *not* ship"],
+    ["[do not][x] proceed\n\n[x]:\n " + url, "do not proceed"],
+    ["[do not](" + url + ") proceed [S1](" + url + ")", "do not proceed"],
+  ]) {
+    expect(stripRecordingSources(input)).toBe(expected);
+    expect(link(input)).toBe(
+      input.includes("[S1]") ? expected + " [00:00](/transcript?start=1200&end=6000)" : expected,
+    );
+  }
+});

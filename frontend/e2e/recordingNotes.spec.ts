@@ -44,7 +44,7 @@ test("regenerate a recording with notes and open a transcript citation", async (
       expect(body.version).toBe(3);
       expect(body.field).toBe("summaries");
       expect(body.value.map((s: { text: string }) => s.text)).toEqual([old.text, next.text]);
-      expect(body.value[0].starred).toBe(false);
+      expect(body.value.map((s: { starred: boolean }) => s.starred)).toEqual([false, false]);
       saved = true;
     }
     if (resource === "objects" && ["get", "update"].includes(body.action)) {
@@ -126,6 +126,7 @@ test("regenerate a recording with notes and open a transcript citation", async (
     return route.fallback();
   });
   await page.goto("/objects/" + id);
+  await expect(page.getByRole("button", { name: "Generate Summary", exact: true })).toHaveCount(0);
   await page.getByRole("switch", { name: "Autosave" }).click();
   await page.getByRole("button", { name: "Unstar summary" }).click();
   await page.getByRole("button", { name: "Regenerate" }).click();
@@ -155,6 +156,9 @@ test("regenerate a recording with notes and open a transcript citation", async (
   await page.getByRole("button", { name: "Copy Markdown" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
   const href = await citation.getAttribute("href");
+  // Three actions across two versions before saving, with regeneration in between.
+  await page.getByRole("button", { name: "Star summary", exact: true }).click();
+  await page.getByRole("button", { name: "Unstar summary", exact: true }).click();
   await page.getByRole("button", { name: "Previous summary" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => saved).toBe(true);

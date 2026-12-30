@@ -54,6 +54,15 @@ Deno.test(
         icon: { text: "🎬" },
       },
     });
+    // Legacy meeting cards did not store exportRanges.
+    await objects({
+      action: "create",
+      object: {
+        ...meeting,
+        summaries: [{ model: "meeting", text: "Old recap" }],
+        icon: { text: "🌋" },
+      },
+    });
     const created = await objects({ action: "create", object: meeting });
     const history = await objects({ action: "getHistory", id: created.id });
     expect(history).toHaveLength(1);

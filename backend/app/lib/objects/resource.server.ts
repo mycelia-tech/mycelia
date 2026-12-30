@@ -1406,7 +1406,8 @@ export class ObjectsResource
           objectId,
           "update",
           actor,
-          result.version,
+          // The read after our conditional write may already see a later edit.
+          currentVersion + 1,
           input.field,
           oldValue,
           input.value,
