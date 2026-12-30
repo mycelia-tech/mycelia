@@ -140,6 +140,17 @@ Deno.test("English Auto uses English throughout even with Russian written notes 
   expect(JSON.parse(input.user).writtenNotes).toBe("Пиши по-русски");
 });
 
+Deno.test("an English example cannot force a language for a quoted title", () => {
+  const input = buildRecordingInput(AUTO_NOTES.text, [{
+    ...speech[0],
+    text: 'We bespreken "The Who" en "You and Me". Het is populair.',
+  }], undefined, true);
+  expect(input.system).toContain("main language of the speech");
+  expect(input.system).toContain("Ignore names, titles and brief quotations");
+  expect(input.system).not.toContain("Translate non-English speech into English");
+  expect(input.system).not.toContain("Write the entire note in English");
+});
+
 Deno.test("Auto selects Russian at the V3 threshold without counting metadata or notes", () => {
   const ru = "Мы решили что нужно запустить сервис завтра";
   const en = "The team will ship the update next week if all the tests pass";
@@ -165,6 +176,8 @@ Deno.test("Auto leaves other languages and ambiguous speech to a prompt without 
     const text of [
       "Tenemos que cambiar el lugar del taller.",
       "We hebben dit gisteren besproken. Dat was duidelijk en vandaag is het afgerond",
+      "We bespreken The Wall. Het is al jaren populair, dat was voorspelbaar",
+      "We bespreken the wall. Het is al jaren populair, dat was voorspelbaar",
       "Vamos a revisar los costes mañana. Luego hablamos con todo el equipo y dejamos el proyecto listo. We can do it.",
       "We can do it. Vamos a revisar los costes mañana. Luego hablamos con todo el equipo y dejamos el proyecto listo.",
       "Това не е решение. Ще говорим утре или в петък.",
