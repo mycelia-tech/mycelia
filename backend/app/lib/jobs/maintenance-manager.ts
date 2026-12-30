@@ -11,7 +11,7 @@ import {
 } from "./queue.ts";
 import { DEFAULT_JOB_TIMEOUT_MS, getJobTimeoutMs } from "./job-timeouts.ts";
 import { getRedisConnectedForMs } from "@/lib/redis.ts";
-import { isJobRunningLocally } from "./processor.ts";
+import { isJobRunningLocally, jobExecutionElapsedMs } from "./processor.ts";
 import { canTrustMissingQueueRecords } from "./orphan-reaper.ts";
 import { releaseStaleAudioChunkClaims } from "./audio-claim-reaper.ts";
 import { releaseCompletedSummarizationClaims } from "./summarization-claim-reaper.ts";
@@ -273,7 +273,8 @@ export class MaintenanceManager {
         ? job.startedAt
         : new Date(job.startedAt);
       if (
-        Date.now() - startedAt.getTime() < getJobTimeoutMs(jobType, job.data)
+        jobExecutionElapsedMs(jobId, startedAt.getTime()) <
+          getJobTimeoutMs(jobType, job.data)
       ) {
         continue;
       }

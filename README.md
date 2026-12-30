@@ -1054,6 +1054,11 @@ When you first open the frontend, you'll be guided through a setup wizard:
 
 You can reconfigure these settings anytime in Settings.
 
+To limit background Deno jobs across queues, set `JOB_PROCESS_LIMIT` in
+`.env` and recreate the backend. The default is 4 in development and 0
+(no shared limit) in production. See [Resource note](DEVELOPMENT.md#resource-note)
+for sizing and how this interacts with individual worker settings.
+
 #### Managing API Keys
 
 - **Via Settings UI**: Go to Settings → API Keys to create, view, and revoke

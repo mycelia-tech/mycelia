@@ -14,6 +14,7 @@ import type {
   JobRoutingContext,
 } from "./types.ts";
 export type { EnqueueJobOptions };
+import { WORKER_LOCK_DURATION_MS } from "./job-process-pool.ts";
 import { jobRegistry } from "./job-registry.ts";
 import {
   assertJobServicesHealthy,
@@ -85,11 +86,6 @@ export const DIARIZATOR_ADMISSION_DRAIN_LOCK_RESOURCE =
   "mycelia:lock:diarizator-admission-drain:v1";
 export const DIARIZATOR_ADMISSION_DRAIN_LOCK_TTL_MS = 60_000;
 
-// Some workers run long, externally-backed operations (for example Whisper
-// batches). BullMQ's default 30s lock is too short for a busy Deno process or
-// a brief Redis scheduling hiccup and can produce a false "could not renew
-// lock" while the child process is still making progress.
-const WORKER_LOCK_DURATION_MS = 10 * 60 * 1000;
 const WORKER_LOCK_RENEW_TIME_MS = 60 * 1000;
 
 function getQueueName(type: string): string {
