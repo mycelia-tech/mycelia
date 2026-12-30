@@ -99,6 +99,24 @@ Deno.test(
     expect(delays).toHaveLength(1);
     expect(delays[0]).toBeGreaterThan(0);
     expect(delays[0]).toBeLessThanOrEqual(60_001);
+    await db.collection("workers").updateOne(
+      { name: "summarization" },
+      { $set: { defaultOverrides: { batchSize: 100 } } },
+      { upsert: true },
+    );
+    const largeBatchStart = Date.now() - 50 * 60_000;
+    await objects.updateOne({ _id: insertedId }, {
+      $set: {
+        _summarizationClaim: { startedAt: new Date(largeBatchStart).toISOString() },
+      },
+    });
+    delays.length = 0;
+    const before = Date.now();
+    expect(await check("startup")).toBe(0);
+    const until = largeBatchStart + getJobTimeoutMs("summarization", { batchSize: 100 });
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeGreaterThanOrEqual(until - Date.now());
+    expect(delays[0]).toBeLessThanOrEqual(until - before + 1);
     await dropRetryIndex(db);
     await dropRetryIndex(db);
   }),

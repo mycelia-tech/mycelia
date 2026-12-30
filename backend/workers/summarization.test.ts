@@ -359,6 +359,47 @@ Deno.test("provider-wide response and transport failures remain retryable", () =
     .toBe(false);
 });
 
+Deno.test("an automatic 502 records the next attempt before releasing its claim", async () => {
+  const start = new Date(1000);
+  const end = new Date(31000);
+  const id = "65b000000000000000000001";
+  const conversation = { _id: id, version: 2, timeRanges: [{ start, end }] };
+  const events: string[] = [];
+  using _fetch = stub(globalThis, "fetch", (_request, init) => {
+    const body = EJSON.parse(String(init?.body));
+    switch (body.action) {
+      case "list":
+        return Promise.resolve(Response.json([conversation]));
+      case "claimSummarization":
+        return Promise.resolve(Response.json({ claimed: [id] }));
+      case "get":
+        return Promise.resolve(Response.json(conversation));
+      case "find":
+        return Promise.resolve(Response.json([{
+          start, end, text: "We need to check the release tomorrow.",
+        }]));
+      case "completions":
+        return Promise.resolve(new Response("Bad gateway", { status: 502 }));
+      case "update":
+        expect(body.field).toBe("_summarizationFailure");
+        expect(body.value.code).toBe("LLM_PROVIDER_ERROR");
+        expect(Date.parse(body.value.retryAfter) - Date.parse(body.value.failedAt))
+          .toBe(getSummarizationRetryDelayMs(1));
+        events.push("retry");
+        return Promise.resolve(Response.json({}));
+      case "releaseSummarization":
+        events.push("release");
+        return Promise.resolve(Response.json({}));
+      default:
+        throw new Error("Unexpected action " + body.action);
+    }
+  });
+  const data = schema.parse({ type: "summarization" });
+  await expect(use({ id: "outage", data } as unknown as Job<JobData>))
+    .rejects.toThrow("Failed to call resource llm");
+  expect(events).toEqual(["retry", "release"]);
+});
+
 Deno.test("hasPendingWork reports jobs worth starting, not just a boolean", async () => {
   const capability = (await import("./summarization.ts")).default;
   const calls: any[] = [];

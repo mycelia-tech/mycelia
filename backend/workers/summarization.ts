@@ -1403,33 +1403,38 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
         }`,
         error,
       );
-      if (target.objectId) {
-        await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
-      }
       const errorMessage = error instanceof Error
         ? error.message
         : String(error);
-      if (isTerminalSummarizationResponseError(errorMessage)) {
-        if (target.objectId) {
+      const filtered = isTerminalSummarizationResponseError(errorMessage);
+      const providerError = isProviderSummarizationResponseError(errorMessage);
+      if (target.objectId) {
+        // Publish retry eligibility while this job still holds the claim.
+        // A restart or a change notification can reconstruct the deadline.
+        if (filtered || providerError) {
           await setSummarizationFailure(
             target.objectId,
             {
               status: "failed",
-              code: "LLM_CONTENT_FILTERED",
-              message: errorMessage.slice(0, 1000),
+              code: filtered ? "LLM_CONTENT_FILTERED" : "LLM_PROVIDER_ERROR",
+              message: filtered
+                ? errorMessage.slice(0, 1000)
+                : "Summary provider temporarily unavailable",
               requestedModel: jobData.model || "small",
               jobId,
-              failedAt: new Date().toISOString(),
             },
             jwt,
             myceliaUrl,
           );
         }
+        await releaseClaim(target.objectId, jobId, jwt, myceliaUrl);
+      }
+      if (filtered) {
         skipped++;
         errors.push(errorMessage);
         continue;
       }
-      if (isProviderSummarizationResponseError(errorMessage)) {
+      if (providerError) {
         await releaseRemainingClaims();
         throw error;
       }
@@ -1517,9 +1522,17 @@ const capability: JobCapability = {
   // and after each failure, even when interval polling is disabled.
   hasPendingWork: async ({ mongo, scheduleRecheck, freeSlots = MAX_WORKER_CONCURRENCY }) => {
     if (freeSlots <= 0) return 0;
+    const overrides = await mongo({
+      action: "findOne",
+      collection: "workers",
+      query: { name },
+      options: { projection: { "defaultOverrides.batchSize": 1 } },
+    });
+    const size = overrides?.defaultOverrides?.batchSize;
+    const batch = Number.isInteger(size) && size >= 1 && size <= 100 ? size : 25;
+    const leaseMs = getJobTimeoutMs(name, { batchSize: batch });
     const now = new Date();
     if (scheduleRecheck) {
-      const leaseMs = getJobTimeoutMs(name, {});
       const clocks = [
         ["_summarizationFailure.retryAfter", 0],
         ["_summarizationClaim.startedAt", leaseMs],
@@ -1544,21 +1557,13 @@ const capability: JobCapability = {
       if (Number.isFinite(due)) scheduleRecheck(due + 1 - Date.now());
     }
 
-    const overrides = await mongo({
-      action: "findOne",
-      collection: "workers",
-      query: { name },
-      options: { projection: { "defaultOverrides.batchSize": 1 } },
-    });
-    const size = overrides?.defaultOverrides?.batchSize;
-    const batch = Number.isInteger(size) && size >= 1 && size <= 100 ? size : 25;
     // Count only the matching rows needed to fill this pass. Preserve the exact
     // eligibility predicate used by the worker without materializing objects.
     const [result] = await mongo({
       action: "aggregate",
       collection: "objects",
       pipeline: [
-        { $match: buildSummarizationPendingQuery({ now }) },
+        { $match: buildSummarizationPendingQuery({ now, claimStaleMs: leaseMs }) },
         { $limit: batch * freeSlots },
         { $count: "pending" },
       ],

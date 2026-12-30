@@ -310,7 +310,11 @@ export async function startWorkers() {
         },
       });
 
-      if (pauseStt) {
+      if (
+        pauseStt ||
+        (jobType === "summarization" &&
+          PROVIDER_FAILURE_PATTERN.test(failedReason ?? ""))
+      ) {
         triggerManager.scheduleHealthRetry(jobType);
       }
       await publishJobUpdate(jobId, jobType, "job.failed", {
