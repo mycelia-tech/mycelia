@@ -1,6 +1,6 @@
 import type { Job } from "bullmq";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
-import type { JobTriggerSource } from "@/lib/jobs/job-registry.ts";
+import type { JobCapability } from "@/lib/jobs/job-registry.ts";
 import { EJSON } from "bson";
 import { z } from "zod";
 import type { Policy } from "@/lib/auth/resources.ts";
@@ -23,17 +23,10 @@ export class NetworkJobCapability<
   schema: z.ZodType<JobData>;
   policies: Policy[];
   url: string;
-  triggers?: {
-    sources: JobTriggerSource[];
-    debounceMs?: number;
-    interval?: number;
-  };
+  triggers?: JobCapability["triggers"];
   maxConcurrency?: number;
   allowedHosts?: string[];
-  hasPendingWork?: (context: {
-    mongo: (input: any) => Promise<any>;
-    reason: string;
-  }) => Promise<boolean | number>;
+  hasPendingWork?: JobCapability["hasPendingWork"];
   getTriggerJobData?: (
     payload: unknown,
     reason: string,
@@ -45,17 +38,10 @@ export class NetworkJobCapability<
     schema: z.ZodType<JobData>;
     policies: Policy[];
     url: string;
-    triggers?: {
-      sources: JobTriggerSource[];
-      debounceMs?: number;
-      interval?: number;
-    };
+    triggers?: JobCapability["triggers"];
     maxConcurrency?: number;
     allowedHosts?: string[];
-    hasPendingWork?: (context: {
-      mongo: (input: any) => Promise<any>;
-      reason: string;
-    }) => Promise<boolean | number>;
+    hasPendingWork?: JobCapability["hasPendingWork"];
     getTriggerJobData?: (
       payload: unknown,
       reason: string,

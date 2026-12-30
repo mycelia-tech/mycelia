@@ -42,6 +42,8 @@ export interface JobCapability<T = Job<JobData>>
   hasPendingWork?: (context: {
     mongo: (input: any) => Promise<any>;
     reason: string;
+    /** Recheck time-dependent eligibility even when interval polling is off. */
+    scheduleRecheck?: (delayMs: number) => void;
   }) => Promise<boolean | number>;
   /** Build job data from a trigger payload (for example, scope work to one source). */
   getTriggerJobData?: (

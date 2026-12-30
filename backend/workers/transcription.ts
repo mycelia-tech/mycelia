@@ -86,8 +86,11 @@ export const schema = z.object({
   batchTimeoutPerSequenceSeconds: z.number().int().min(15).max(300).optional(),
 });
 
+const sequenceGraceMs = 30 * 60 * 1000;
+const claimIndex = "transcription_sequences_claimable_work_v1";
+
 export function buildTranscriptionSequenceClaimQuery(now = new Date()) {
-  const staleBefore = new Date(now.getTime() - 30 * 60 * 1000);
+  const staleBefore = new Date(now.getTime() - sequenceGraceMs);
   return {
     $or: [
       { state: "ready" },
@@ -186,14 +189,39 @@ const capability: JobCapability = {
   // Runtime concurrency is configured in Jobs. Provider-aware queue routing
   // reserves each profile's slots before a job can reach this worker.
   maxConcurrency: 8,
-  hasPendingWork: async ({ mongo }) =>
-    await hasIndexedPendingWork(mongo, {
-        collection: "transcription_sequences",
-        query: buildTranscriptionSequenceClaimQuery(),
-        hint: "transcription_sequences_claimable_work_v1",
-      })
-      ? 1
-      : 0,
+  hasPendingWork: async ({ mongo, scheduleRecheck }) => {
+    const collection = "transcription_sequences";
+    const now = Date.now();
+    if (await hasIndexedPendingWork(mongo, {
+      collection,
+      query: buildTranscriptionSequenceClaimQuery(new Date(now)),
+      hint: claimIndex,
+    })) return 1;
+
+    // Advancing the clock produces no change stream event. Recover the next
+    // retry (or stale claim) from Mongo, including after a backend restart.
+    if (scheduleRecheck) {
+      const [next] = await mongo({
+        action: "find",
+        collection,
+        query: {
+          state: { $in: ["error", "processing"] },
+          updatedAt: { $gte: new Date(now - sequenceGraceMs) },
+        },
+        options: {
+          hint: claimIndex,
+          sort: { updatedAt: 1 },
+          projection: { _id: 0, updatedAt: 1 },
+          limit: 1,
+        },
+      });
+      if (next) {
+        // The claim predicate uses a strict less-than comparison.
+        scheduleRecheck(+new Date(next.updatedAt) + sequenceGraceMs + 1 - Date.now());
+      }
+    }
+    return 0;
+  },
   use: async (job) => {
     const { executionDeadline } = job.data as { executionDeadline?: number };
     const batchEnd = executionDeadline ??
@@ -814,6 +842,7 @@ const capability: JobCapability = {
     }
   },
   triggers: {
+    retryWhenBusy: true,
     sources: [
       {
         channel: "mycelia:mongo:transcription_sequences",

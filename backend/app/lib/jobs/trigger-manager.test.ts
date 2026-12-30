@@ -145,3 +145,43 @@ Deno.test("event-only workers schedule one health retry and can re-arm after it 
   manager.scheduleHealthRetry("transcription");
   expect(timers).toHaveLength(0);
 });
+
+Deno.test("deferred work keeps the first deadline, coalesces and cancels on stop", async () => {
+  const manager = new TriggerManager({ list: () => [] } as unknown as
+    ConstructorParameters<typeof TriggerManager>[0]);
+  const timers = new Map<number, { callback: () => void; ms: number }>();
+  let id = 0;
+  const clock: {
+    setTimeout(callback: () => void, ms: number): unknown;
+    clearTimeout(id?: unknown): void;
+  } = globalThis;
+  using _timeout = stub(clock, "setTimeout", (callback, ms) => {
+    timers.set(++id, { callback, ms });
+    return id;
+  });
+  using _clear = stub(clock, "clearTimeout", (id) => {
+    if (typeof id === "number") timers.delete(id);
+  });
+  const reasons: string[] = [];
+  using _trigger = stub(manager, "triggerNow", (_name, reason) => {
+    reasons.push(reason);
+    return Promise.resolve(true);
+  });
+  await manager.start();
+  try {
+    manager.scheduleRecheck("transcription", 1_800_000);
+    manager.scheduleHealthRetry("transcription");
+    manager.scheduleRecheck("transcription", 5_000, "busy trigger");
+    manager.scheduleHealthRetry("transcription");
+    expect([...timers.values()].map((t) => t.ms)).toEqual([5_000]);
+    const timer = timers.get(id)!;
+    timers.delete(id);
+    timer.callback();
+    expect(reasons).toEqual(["busy trigger"]);
+    manager.scheduleRecheck("transcription", 1_799_000);
+    expect(timers.size).toBe(1);
+  } finally {
+    await manager.stop();
+  }
+  expect(timers.size).toBe(0);
+});

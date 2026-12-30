@@ -310,6 +310,7 @@ const capability: JobCapability = {
     return { status: "success", processed: processedCount, hasMore };
   },
   triggers: {
+    retryWhenBusy: true,
     sources: [
       {
         channel: "mycelia:mongo:audio_chunks",

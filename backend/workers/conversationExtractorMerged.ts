@@ -952,6 +952,7 @@ const capability: JobCapability = {
     };
   },
   triggers: {
+    retryWhenBusy: true,
     sources: [
       {
         channel: "mycelia:mongo:conversation_chunks",

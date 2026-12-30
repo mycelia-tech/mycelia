@@ -1532,6 +1532,7 @@ const capability: JobCapability = {
     return Math.ceil(pending / Math.max(1, batchSize));
   },
   triggers: {
+    retryWhenBusy: true,
     sources: [
       {
         channel: "mycelia:mongo:objects",

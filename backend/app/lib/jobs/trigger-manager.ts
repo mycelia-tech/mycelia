@@ -91,7 +91,10 @@ export class TriggerManager {
   private subscribers = new Map<string, any>();
   private debouncers = new Map<string, any>();
   private intervals = new Map<string, ReturnType<typeof setInterval>>();
-  private healthRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private rechecks = new Map<string, {
+    due: number;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
   private triggersInFlight = new Set<string>();
 
   constructor(private registry: typeof jobRegistry) {}
@@ -276,8 +279,14 @@ export class TriggerManager {
     payload?: unknown,
   ) {
     const jobName = cap.manifest.name;
+    const retryBusy = () => {
+      if (cap.manifest.triggers?.retryWhenBusy) {
+        this.scheduleRecheck(jobName, 5000, "busy trigger");
+      }
+    };
     if (!acquireTriggerRun(this.triggersInFlight, jobName)) {
       log("DEBUG", `Skipping overlapping trigger`, { jobName, reason });
+      retryBusy();
       return;
     }
     try {
@@ -344,13 +353,18 @@ export class TriggerManager {
           activeJobs,
           maxConcurrency,
         });
+        retryBusy();
         return;
       }
 
       const implementation = await this.registry.loadImplementation(jobName);
       let pendingWork: boolean | number | undefined;
       if (implementation.hasPendingWork) {
-        pendingWork = await implementation.hasPendingWork({ mongo, reason });
+        pendingWork = await implementation.hasPendingWork({
+          mongo,
+          reason,
+          scheduleRecheck: (delay) => this.scheduleRecheck(jobName, delay),
+        });
         if (!pendingWork) {
           log("DEBUG", `Skipping trigger - no pending work`, {
             jobName,
@@ -465,6 +479,7 @@ export class TriggerManager {
             await retainAutomaticIdentityReservation(message);
             throw error;
           }
+          if (!enqueued) retryBusy();
           log("DEBUG", "Provider capacity reached while filling worker slots", {
             jobName,
             reason,
@@ -501,15 +516,25 @@ export class TriggerManager {
     }
   }
 
-  // A change notification can arrive before the failing job releases its
-  // slot. Recheck once after the failure even in event-only trigger mode.
-  scheduleHealthRetry(jobName: string) {
-    if (!this.isRunning || this.healthRetryTimers.has(jobName)) return;
+  // Coalesce notifications, retaining the earliest deadline. Each check
+  // re-reads Mongo so a busy slot or a later retry can arm the next wakeup.
+  scheduleRecheck(jobName: string, delayMs: number, reason = "deferred work") {
+    if (!this.isRunning || !Number.isFinite(delayMs)) return;
+    const delay = Math.min(Math.max(Math.ceil(delayMs), 1000), 2_147_483_647);
+    const due = Date.now() + delay;
+    const previous = this.rechecks.get(jobName);
+    if (previous && previous.due <= due) return;
+    if (previous) clearTimeout(previous.timer);
     const timer = setTimeout(() => {
-      this.healthRetryTimers.delete(jobName);
-      this.triggerNow(jobName, "health retry").catch(() => {});
-    }, 60_000);
-    this.healthRetryTimers.set(jobName, timer);
+      if (this.rechecks.get(jobName)?.timer !== timer) return;
+      this.rechecks.delete(jobName);
+      this.triggerNow(jobName, reason).catch(() => {});
+    }, delay);
+    this.rechecks.set(jobName, { due, timer });
+  }
+
+  scheduleHealthRetry(jobName: string) {
+    this.scheduleRecheck(jobName, 60_000, "health retry");
   }
 
   async stop() {
@@ -530,10 +555,10 @@ export class TriggerManager {
     }
     this.intervals.clear();
 
-    for (const [, timer] of this.healthRetryTimers) {
+    for (const { timer } of this.rechecks.values()) {
       clearTimeout(timer);
     }
-    this.healthRetryTimers.clear();
+    this.rechecks.clear();
 
     for (const [channel, subscriber] of this.subscribers) {
       try {

@@ -15,6 +15,8 @@ export const zTriggers = z.object({
   sources: z.array(zTriggerSource),
   debounceMs: z.number().optional(),
   interval: z.number().optional(),
+  // For workers that re-query all pending work without an event payload.
+  retryWhenBusy: z.boolean().optional(),
 });
 
 export type Triggers = z.infer<typeof zTriggers>;

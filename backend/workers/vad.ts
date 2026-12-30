@@ -34,6 +34,7 @@ export default new NetworkJobCapability({
       ? 1
       : 0,
   triggers: {
+    retryWhenBusy: true,
     sources: [
       {
         channel: "mycelia:mongo:audio_chunks",
