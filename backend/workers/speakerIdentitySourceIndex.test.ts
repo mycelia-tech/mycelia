@@ -1,7 +1,10 @@
 import { expect } from "@std/expect";
 import { type Db, ObjectId } from "mongodb";
 import { withFixtures } from "@/tests/fixtures.server.ts";
-import { use } from "./speakerIdentitySourceIndex.ts";
+import { invalidateLateIdentitySource } from "@/lib/speakers/identity-source-index.ts";
+import sourceIndex, { use } from "./speakerIdentitySourceIndex.ts";
+import { getMongoResource } from "@/lib/mongo/core.server.ts";
+import type { Auth } from "@/lib/auth/core.server.ts";
 import { getContinuationJobData } from "@/lib/jobs/job-chain.ts";
 import { fillWorkerDefaults } from "@/lib/jobs/worker-defaults.ts";
 import type { JobData } from "@/lib/jobs/types.ts";
@@ -193,5 +196,96 @@ Deno.test(
     await dirty();
     expect((await run()).totalProcessed).toBe(1);
     expect((await snapshot()).publishedSourceSegments).toBe(105);
+  }),
+);
+
+Deno.test(
+  "source index reconciles late ObjectIds after downtime without rescanning on every append",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }: { db: Db }) => {
+    const segments = db.collection("diarizations");
+    const states = db.collection<any>("speaker_identity_source_index");
+    await segments.createIndex({ lifecycleStatus: 1, _id: 1 }, {
+      name: "speaker_identity_source_index_scan",
+      partialFilterExpression: { embedding: { $exists: true } },
+    });
+    const row = () => ({
+      _id: new ObjectId(),
+      lifecycleStatus: "active",
+      embedding: [1],
+      runId: "a",
+      embeddingSpaceId: "en",
+      start: new Date(1000),
+      end: new Date(2000),
+    });
+    const run = () => use({
+      id: crypto.randomUUID(),
+      data: { type: sourceIndex.name },
+      updateProgress: () => Promise.resolve(),
+    } as unknown as Parameters<typeof use>[0]);
+    const mongo = getMongoResource(admin);
+    const wake: number[] = [];
+    const pending = (reason: string) => sourceIndex.hasPendingWork!({
+      mongo,
+      reason,
+      scheduleRecheck: (delay) => wake.push(delay),
+    });
+    const snapshot = () => states.findOne({ _id: "active" });
+    const late = row();
+    const oldest = row();
+    const low = row();
+    const alone = row();
+    const middle = row();
+    await segments.insertMany([middle, { ...row(), runId: "" }]);
+    expect((await run()).processed).toBe(2);
+    const startup = "TriggerManager startup check";
+    expect(await pending(startup)).toBe(false);
+    // No change stream during the two writes. A normal forward scan sees
+    // just the last row. An invalid legacy row is counted only by the cursor.
+    await segments.insertMany([low, row()]);
+    expect(await pending(startup)).toBe(1);
+    expect((await run()).processed).toBe(4);
+    expect((await snapshot()).publishedSourceSegments).toBe(3);
+    expect(await pending(startup)).toBe(false);
+    expect(wake.some((delay) => delay > 0 && delay <= 86_400_000)).toBe(true);
+
+    await segments.insertOne(alone);
+    await states.updateOne({ _id: "active" }, {
+      $set: { lastFullScanAt: new Date(Date.now() - 86_401_000) },
+      $unset: { lastPrefixCheckAt: "" },
+    });
+    expect(await pending("deferred work")).toBe(1);
+    expect((await run()).processed).toBe(5);
+    expect((await snapshot()).publishedSourceSegments).toBe(4);
+
+    // Live changes are checked individually, before event debounce.
+    const high = row();
+    await segments.insertMany([late, high]);
+    await invalidateLateIdentitySource(db, high);
+    expect((await snapshot()).status).toBe("ready");
+    await invalidateLateIdentitySource(db, late);
+    expect((await snapshot()).fullScanRequired).toBe(true);
+    expect(await pending("active_diarization_membership")).toBe(1);
+    expect((await run()).processed).toBe(7);
+    expect((await snapshot()).publishedSourceSegments).toBe(6);
+
+    await segments.insertOne(oldest);
+    await invalidateLateIdentitySource(db, oldest);
+    expect(await pending("active_diarization_membership")).toBe(1);
+    expect((await run()).processed).toBe(8);
+    const final = await snapshot();
+    expect(final.publishedSourceSegments).toBe(7);
+    expect(final.publishedMaxSegmentId).toEqual(high._id);
+    expect(final.fullScanRequired).toBeUndefined();
+
+    // The first page has been read but its cursor is not yet durable.
+    const fence = row();
+    const concurrent = row();
+    await states.updateOne({ _id: "active" }, {
+      $set: { status: "blocked", activeBuild: { readThrough: concurrent._id } },
+    });
+    await invalidateLateIdentitySource(db, fence);
+    const changed = await snapshot();
+    expect(changed.dirtyEpoch).toBe(final.dirtyEpoch + 1);
+    expect(changed.status).toBe("blocked");
   }),
 );

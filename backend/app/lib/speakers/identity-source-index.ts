@@ -1,4 +1,5 @@
 import { ObjectId } from "bson";
+import type { Db } from "mongodb";
 
 export const SPEAKER_IDENTITY_SOURCE_INDEX_ID = "active";
 export const SPEAKER_IDENTITY_SOURCE_INDEX = "speaker_identity_source_index";
@@ -392,6 +393,42 @@ export async function reconcileIdentitySourceIndexReservations(
     collection: SPEAKER_IDENTITY_SOURCE_INDEX,
     query: { _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID },
   });
+}
+
+// ObjectIds allocated by concurrent writers do not order their commits.
+// Invalidate before Redis debounce can coalesce a late insert with an append.
+// During a build only the prefix already read (or being read) is vulnerable.
+export async function invalidateLateIdentitySource(
+  db: Db,
+  row: { _id?: unknown; lifecycleStatus?: unknown; embedding?: unknown },
+) {
+  if (
+    row.lifecycleStatus !== "active" || !("embedding" in row) ||
+    !ObjectId.isValid(String(row._id))
+  ) return;
+  const atOrAfter = { $gte: new ObjectId(String(row._id)) };
+  await db.collection<any>(SPEAKER_IDENTITY_SOURCE_INDEX).updateOne({
+    _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
+    $or: [
+      {
+        activeBuild: { $exists: false },
+        fullScanRequired: { $ne: true },
+        publishedMaxSegmentId: atOrAfter,
+      },
+      { "activeBuild.cursor": atOrAfter },
+      { "activeBuild.readThrough": atOrAfter },
+    ],
+  }, [{
+    $set: {
+      status: { $cond: [{ $eq: ["$status", "blocked"] }, "blocked", "counting"] },
+      fullScanRequired: true,
+      dirtyReason: "late_active_segment",
+      dirtyEpoch: { $add: [{ $ifNull: ["$dirtyEpoch", 0] }, 1] },
+      membershipRevision: { $add: [{ $ifNull: ["$membershipRevision", 0] }, 1] },
+      dirtyAt: "$$NOW",
+      updatedAt: "$$NOW",
+    },
+  }]);
 }
 
 export async function markIdentitySourceIndexCounting(

@@ -3,6 +3,7 @@ import {
   getChangeStreamDB,
   getRootDB,
 } from "./core.server.ts";
+import { invalidateLateIdentitySource } from "@/lib/speakers/identity-source-index.ts";
 import { publishEvent } from "@/lib/events/publisher.ts";
 import { invalidateLocationPointCount } from "@/lib/location/point-count-cache.ts";
 import type { ChangeStreamDocument } from "mongodb";
@@ -469,6 +470,13 @@ export async function startChangeStreamWorker(): Promise<void> {
                 return;
               default:
                 return;
+            }
+
+            if (
+              collectionName === "diarizations" && document &&
+              (operationType === "insert" || operationType === "replace")
+            ) {
+              await invalidateLateIdentitySource(db, document);
             }
 
             const catalogOnly = collectionName === "objects" &&

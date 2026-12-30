@@ -3,6 +3,7 @@ import { ObjectId } from "bson";
 import { z } from "zod";
 import { env } from "#/env.ts";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
+import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import { getTriggerTiming } from "@/lib/jobs/trigger-config.ts";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
 import { getRootDB } from "@/lib/mongo/core.server.ts";
@@ -139,10 +140,11 @@ async function beginBuild(
     const seed = base && validIdentitySourceSeed(state, partitions)
       ? {
         cursor: base.cursor,
+        prefixScanned: state.publishedScanCount,
         seed: partitions,
         lastFullScanAt: base.lastFullScanAt,
       }
-      : { cursor: null, lastFullScanAt: now };
+      : { cursor: null, lastFullScanAt: now, prefixScanned: 0 };
     await collection.updateOne(
       { _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID },
       {
@@ -300,6 +302,11 @@ async function publishBuild(
         publishedMembershipRevision: Number(state.membershipRevision ?? 0),
         publishedSourceSegments,
         publishedMaxSegmentId,
+        // Count every visited row, including rows excluded from summaries.
+        // An older checkpoint without this counter is reconciled on startup.
+        publishedScanCount: Number.isSafeInteger(state.activeBuild.prefixScanned)
+          ? state.activeBuild.prefixScanned + state.activeBuild.scannedSegments
+          : null,
         publishedAt: completedAt,
         lastFullScanAt: state.activeBuild.lastFullScanAt ?? completedAt,
         partitionCount: rows.length,
@@ -375,7 +382,27 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
       embedding: { $exists: true },
       ...(cursor ? { _id: { $gt: cursor } } : {}),
     };
-    const rows = await db.collection("diarizations").find(query, {
+    // Record the upper bound before reading a page. A concurrent insert
+    // behind the page must invalidate its epoch even before cursor advance.
+    const segments = db.collection("diarizations");
+    const tail = await segments.findOne(query, {
+      projection: { _id: 1 },
+      sort: { _id: -1 },
+      hint: "speaker_identity_source_index_scan",
+    });
+    if (tail) {
+      const fence = await db.collection<any>(SPEAKER_IDENTITY_SOURCE_INDEX)
+        .updateOne({
+          _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
+          "activeBuild.buildId": build.buildId,
+          "activeBuild.cursor": cursor,
+          currentJobId: String(job.id ?? ""),
+          dirtyEpoch: activeDirtyEpoch,
+        }, { $max: { "activeBuild.readThrough": tail._id } });
+      if (!fence.matchedCount) throw new SourceIndexMembershipChanged();
+      query._id = { ...(cursor ? { $gt: cursor } : {}), $lte: tail._id };
+    }
+    const rows = (tail ? await segments.find(query, {
       projection: {
         _id: 1,
         runId: 1,
@@ -386,7 +413,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
       sort: { _id: 1 },
       limit: input.batchSize,
       hint: "speaker_identity_source_index_scan",
-    }).toArray() as Array<{
+    }).toArray() : []) as Array<{
       _id: ObjectId;
       runId?: unknown;
       embeddingSpaceId?: unknown;
@@ -446,7 +473,7 @@ export async function use(job: Job<JobData>): Promise<JobResult> {
             "activeBuild.lastBatchAt": new Date(),
             updatedAt: new Date(),
           },
-          $unset: { "activeBuild.seed": "" },
+          $unset: { "activeBuild.seed": "", "activeBuild.readThrough": "" },
           $inc: {
             "activeBuild.scannedSegments": processed,
             "activeBuild.batchCount": 1,
@@ -608,7 +635,7 @@ const capability: JobCapability = {
   allowedHosts: mongoAllowedHosts(env.MONGO_URL),
   maxConcurrency: 1,
   use,
-  hasPendingWork: async ({ mongo }) => {
+  hasPendingWork: async ({ mongo, reason, scheduleRecheck }) => {
     const state = await mongo({
       action: "findOne",
       collection: SPEAKER_IDENTITY_SOURCE_INDEX,
@@ -620,6 +647,10 @@ const capability: JobCapability = {
           queuedJobId: 1,
           queuedAt: 1,
           publishedMaxSegmentId: 1,
+          publishedScanCount: 1,
+          publishedRevision: 1,
+          lastFullScanAt: 1,
+          lastPrefixCheckAt: 1,
         },
       },
     });
@@ -631,6 +662,55 @@ const capability: JobCapability = {
         state,
       );
       return reconciled?.currentJobId || reconciled?.queuedJobId ? false : 1;
+    }
+    // Change streams are not replayed across downtime. Check the covered
+    // prefix on startup and once a day, never on each insertion. An ordinary
+    // append still reads only its new suffix, even on a large archive.
+    const day = 86_400_000;
+    const now = new Date();
+    const nextCheck = Math.max(
+      Number(state.lastFullScanAt ?? 0),
+      Number(state.lastPrefixCheckAt ?? 0),
+    ) + day;
+    if (
+      state.publishedMaxSegmentId &&
+      (reason === "TriggerManager startup check" || nextCheck <= +now)
+    ) {
+      const expected = state.publishedScanCount;
+      if (
+        !Number.isSafeInteger(expected) ||
+        await mongo({
+          action: "count",
+          collection: "diarizations",
+          query: {
+            lifecycleStatus: "active",
+            embedding: { $exists: true },
+            _id: { $lte: state.publishedMaxSegmentId },
+          },
+          options: {
+            hint: "speaker_identity_source_index_scan",
+            limit: expected + 1,
+          },
+        }) !== expected
+      ) {
+        await markIdentitySourceIndexCounting(mongo, "prefix_changed", {
+          membershipChanged: true,
+        });
+        return 1;
+      }
+      await mongo({
+        action: "updateOne",
+        collection: SPEAKER_IDENTITY_SOURCE_INDEX,
+        query: {
+          _id: SPEAKER_IDENTITY_SOURCE_INDEX_ID,
+          publishedRevision: state.publishedRevision,
+          status: "ready",
+        },
+        update: { $set: { lastPrefixCheckAt: now } },
+      });
+      scheduleRecheck?.(day);
+    } else if (state.publishedMaxSegmentId) {
+      scheduleRecheck?.(nextCheck - +now);
     }
     const rows = await mongo({
       action: "find",
@@ -654,7 +734,12 @@ const capability: JobCapability = {
       channel: "mycelia:mongo:diarizations",
       name: "active_diarization_membership",
       filter: { event: "mongo.change" },
+    }, {
+      channel: "mycelia:mongo:speaker_identity_source_index",
+      name: "source_index_published",
+      filter: pendingWorkChangeFilter("publishedRevision"),
     }],
+    retryWhenBusy: true,
     ...getTriggerTiming(name),
   },
 };
