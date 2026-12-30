@@ -9,6 +9,8 @@ export interface JobData {
 }
 
 export interface JobRoutingContext {
+  /** Only a queue-selected STT route may be replaced for the next batch. */
+  autoSelected?: true;
   presetId?: string;
   sourceId?: string;
   providerProfileId?: string;

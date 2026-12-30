@@ -43,6 +43,21 @@ Deno.test("summarization continuation refreshes prompt and model defaults", () =
   })).toEqual({ type: "summarization" });
 });
 
+Deno.test("only automatic STT batches reselect the provider for new audio", () => {
+  const pin = { providerProfileId: "P1", resolvedAt: new Date().toISOString() };
+  const batch = { type: "transcription", batchSize: 3 };
+  const auto = { ...batch, routingContext: { ...pin, autoSelected: true } };
+  expect(getContinuationJobData(auto)).toEqual(batch);
+  expect(auto.routingContext.providerProfileId).toBe("P1");
+  for (const data of [
+    { ...batch, routingContext: pin },
+    { ...auto, sequenceId: "target" },
+    { ...auto, type: "diarization" },
+  ]) {
+    expect(getContinuationJobData(data)).toBe(data);
+  }
+});
+
 Deno.test("other job continuations preserve their validated data", () => {
   const data = { type: "transcription", limit: 10 };
   expect(getContinuationJobData(data)).toBe(data);

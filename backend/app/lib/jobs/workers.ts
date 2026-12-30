@@ -446,6 +446,7 @@ export async function startWorkers() {
             );
             return;
           }
+          triggerManager.retryBlockedContinuation(jobType, error);
           try {
             const auth = await getServerAuth();
             const mongo = await getMongoResource(auth);

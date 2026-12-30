@@ -536,6 +536,18 @@ export class TriggerManager {
     this.rechecks.set(jobName, { due, timer });
   }
 
+  // A hasMore enqueue runs outside checkAndTrigger. With interval zero, a
+  // blocked continuation can be the final notification for this backlog.
+  // Retry discovery only, never replay the completed job or its audio.
+  retryBlockedContinuation(jobName: string, error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isHealthBlockedEnqueueError(message)) {
+      this.scheduleHealthRetry(jobName);
+    } else if (isCapacityBlockedEnqueueError(message)) {
+      this.scheduleRecheck(jobName, 5_000, "busy continuation");
+    }
+  }
+
   scheduleHealthRetry(jobName: string) {
     this.scheduleRecheck(jobName, 60_000, "health retry");
   }

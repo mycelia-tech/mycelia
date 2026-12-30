@@ -48,6 +48,16 @@ export function getContinuationJobData(
     return { type: "summarization" };
   }
   const continuation = { ...data };
+  // A new batch claims different audio. Re-evaluate availability and capacity
+  // at enqueue time. Explicit pins and older snapshots remain pinned.
+  const route = data.routingContext;
+  if (
+    data.type === "transcription" && !data.sequenceId &&
+    route && typeof route === "object" &&
+    "autoSelected" in route && route.autoSelected === true
+  ) {
+    delete continuation.routingContext;
+  }
   // Force starts a new build once. Subsequent batches resume that build.
   if (data.type === "speakerIdentitySourceIndex") continuation.force = false;
   if (

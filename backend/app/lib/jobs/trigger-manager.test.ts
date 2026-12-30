@@ -146,6 +146,24 @@ Deno.test("event-only workers schedule one health retry and can re-arm after it 
   expect(timers).toHaveLength(0);
 });
 
+Deno.test("blocked continuations retry discovery on health or capacity only", () => {
+  const manager = new TriggerManager({ list: () => [] } as unknown as
+    ConstructorParameters<typeof TriggerManager>[0]);
+  const retries: Array<[string, number]> = [];
+  using _retry = stub(manager, "scheduleRecheck", (job, delay) => {
+    retries.push([job, delay]);
+  });
+  manager.retryBlockedContinuation("summarization", new Error("Job blocked by LLM health check"));
+  manager.retryBlockedContinuation("transcription", "No healthy STT provider profiles are available");
+  manager.retryBlockedContinuation("transcription", new Error("STT provider P1 has no free concurrency slots"));
+  manager.retryBlockedContinuation("transcription", new Error("Invalid input"));
+  expect(retries).toEqual([
+    ["summarization", 60_000],
+    ["transcription", 60_000],
+    ["transcription", 5_000],
+  ]);
+});
+
 Deno.test("deferred work keeps the first deadline, coalesces and cancels on stop", async () => {
   const manager = new TriggerManager({ list: () => [] } as unknown as
     ConstructorParameters<typeof TriggerManager>[0]);

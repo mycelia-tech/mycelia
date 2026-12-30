@@ -1182,6 +1182,7 @@ export async function enqueueJob(
         }
         routingContext = {
           ...(workerConfig.presetId ? { presetId: workerConfig.presetId } : {}),
+          autoSelected: true,
           sourceId: `stt:${provider.id}`,
           providerProfileId: provider.id,
           providerProfileName: provider.name,
