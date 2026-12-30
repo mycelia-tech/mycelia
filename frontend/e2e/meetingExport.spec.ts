@@ -28,6 +28,7 @@ test("join only selected conversations, review, save, and export from a phone", 
   await page.route(BASE_URL + "/api/resource/objects", async (route) => {
     const body = route.request().postDataJSON();
     expect(body.action).toBe("create");
+    expect(body.meetingSourceIds).toEqual([items[0]._id.$oid, items[2]._id.$oid]);
     expect(body.object.isConversation).toBe(true);
     expect(body.object.timeRanges).toHaveLength(2);
     expect(body.object.summaries[0].text).toBe("Shared recap");
@@ -116,4 +117,33 @@ test("direct WAV remains available when meeting preview is unavailable", async (
   const download = page.waitForEvent("download");
   await page.getByRole("button", {name:"Download WAV"}).click();
   expect((await download).suggestedFilename()).toMatch(/\.wav$/);
+});
+
+test("a full range save omits the checked conversation filter", async ({ page }) => {
+  const start = Date.parse("2026-01-05T10:00:00Z");
+  const end = start + 60000;
+  await page.route(BASE_URL + "/api/resource/mongo", (route) =>
+    route.request().postDataJSON().collection === "objects"
+      ? route.fulfill({ json: [] })
+      : route.fallback());
+  await page.route(BASE_URL + "/api/audio/meeting", (route) =>
+    route.fulfill({
+      json: {
+        sources: [], gaps: [], conflict: false, omitted: 0,
+        transcript: "Welcome", revision: "full",
+      },
+    }));
+  await page.route(BASE_URL + "/api/resource/objects", async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.action).toBe("create");
+    expect(body).not.toHaveProperty("meetingSourceIds");
+    expect(body.object.summaries[0].exportRanges).toEqual([{ start, end }]);
+    await route.fulfill({ json: { insertedId: "5".repeat(24) } });
+  });
+  await page.goto(`/audio/export?start=${start}&end=${end}`);
+  await page.getByLabel("Recap", { exact: true }).fill("Full recap");
+  await page.getByText("Save as one conversation").click();
+  await page.getByLabel("Conversation title").fill("Full meeting");
+  await page.getByRole("button", { name: "Save conversation" }).click();
+  await expect(page.getByText("Open saved conversation")).toBeVisible();
 });

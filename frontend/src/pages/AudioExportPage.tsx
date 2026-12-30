@@ -82,9 +82,10 @@ function WavDownload({range, source, busy, setBusy}: {
 }
 
 function Preview(
-  { ranges, items, zone, source, setSource, busy, setBusy, refresh }: {
+  { ranges, items, selection, zone, source, setSource, busy, setBusy, refresh }: {
     ranges: MeetingRange[];
     items: Conversation[];
+    selection: string[] | null;
     zone: string;
     source: string;
     setSource: (value: string) => void;
@@ -138,6 +139,7 @@ function Preview(
       } else if (action === "save") {
         const result = await api.callResource("objects", {
           action: "create",
+          ...(selection ? { meetingSourceIds: selection } : {}),
           object: {
             name: title.trim(),
             isConversation: true,
@@ -756,6 +758,7 @@ export default function AudioExportPage() {
               key={JSON.stringify([ranges, selection, originalId])}
               ranges={ranges}
               items={selected}
+              selection={selection}
               busy={busy}
               setBusy={setBusy}
               refresh={() => void catalog.refetch()}

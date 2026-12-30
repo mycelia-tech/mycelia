@@ -94,6 +94,11 @@ ranges and recap. The existing cards and source audio stay intact. This action
 is available for timeline selections without a source filter. Downloading an
 export does not create a card or send files to anyone.
 
+For the new card, Mycelia uses an emoji from the title or chooses the emoji
+covering the most time across fully included conversations. If neither is
+available, it uses 🤝. This works locally without another AI request.
+Click the icon next to the saved title to change it.
+
 ### Interactive Timeline
 
 - D3.js-powered multi-track timeline with zoom and pan.
