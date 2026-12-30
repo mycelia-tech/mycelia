@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, isValid } from "date-fns";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { useDiarizationLive } from "@/hooks/useDiarizationLive";
 import { api } from "@/lib/api";
 
 const modes = {
@@ -49,6 +50,44 @@ function schedulerReason(status: DiarizationSchedulerStatus) {
   return reasons[status.reason] ?? reasons.unavailable;
 }
 
+function activeRecordings({ running, limit }: DiarizationSchedulerStatus) {
+  if (running == null) return "Active recordings unavailable";
+  return `${running} active recording${
+    running === 1 ? "" : "s"
+  } · limit ${limit}`;
+}
+
+export function DiarizationJobStatus() {
+  const live = useDiarizationLive();
+  const status = live.data?.scheduler;
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+      <Link to="/audio/pipeline" className="text-primary hover:underline">
+        Diarization mode{status && !live.isError
+          ? " · " + modes[status.mode]?.label
+          : ""}
+      </Link>
+      <div
+        role="status"
+        aria-label="Diarization scheduler"
+        className="tabular-nums"
+      >
+        {live.isPending
+          ? "Checking recordings…"
+          : live.isError || !status
+          ? reasons.unavailable
+          : (
+            <>
+              {activeRecordings(status)}
+              <br />
+              {schedulerReason(status)}
+            </>
+          )}
+      </div>
+    </div>
+  );
+}
+
 export function DiarizationScheduler({
   status,
   checkedAt,
@@ -74,7 +113,6 @@ export function DiarizationScheduler({
       ]);
     },
   });
-  const { running, limit } = status;
   return (
     <section
       aria-label="Diarization scheduler"
@@ -84,13 +122,7 @@ export function DiarizationScheduler({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="font-semibold">Diarization</h2>
           <span className="text-sm tabular-nums" role="status">
-            {stale
-              ? "Status is stale"
-              : running == null
-              ? "Active recordings unavailable"
-              : `${running} active recording${
-                running === 1 ? "" : "s"
-              } · limit ${limit}`}
+            {stale ? "Status is stale" : activeRecordings(status)}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

@@ -130,7 +130,7 @@ import { classifyJobFailure, JobErrorStats } from "@/components/JobErrorStats";
 import { toast } from "sonner";
 import { useActionDialog } from "@/components/ActionDialogProvider";
 import { DiarizationLaunchDialog } from "@/components/DiarizationLaunchDialog";
-import type { DiarizationSchedulerStatus } from "@/components/DiarizationScheduler";
+import { DiarizationJobStatus } from "@/components/DiarizationScheduler";
 import {
   SpeakerIdentityLaunchDialog,
 } from "@/components/SpeakerIdentityLaunchDialog";
@@ -431,7 +431,6 @@ function getJobInferenceFacets(job: JobInfo): {
 }
 
 type InferenceRoutingConfig = {
-  diarizationMode?: DiarizationSchedulerStatus["mode"];
   llmProfiles?: {
     activeProfileId?: string;
     profiles: LlmProfile[];
@@ -5086,20 +5085,7 @@ export default function JobsPage() {
                                       </span>
                                     </span>
                                   </button>
-                                  {worker.type === "diarization" && (
-                                    <Link
-                                      to="/audio/pipeline"
-                                      className="text-xs text-primary hover:underline"
-                                    >
-                                      Diarization mode
-                                      {inferenceRoutingConfig
-                                        ?.diarizationMode && (
-                                        <span className="capitalize">
-                                          {` · ${inferenceRoutingConfig.diarizationMode}`}
-                                        </span>
-                                      )}
-                                    </Link>
-                                  )}
+                                  {worker.type === "diarization" && <DiarizationJobStatus />}
                                 </TableCell>
                                 {showWorkerAdvanced && (
                                   <TableCell className="py-1">
@@ -5285,7 +5271,7 @@ export default function JobsPage() {
                                       className={(runtime?.active ?? 0) > 0
                                         ? "text-blue-500"
                                         : "text-muted-foreground"}
-                                      title="Jobs running now"
+                                      title="Active queue jobs, including jobs waiting for a local process"
                                     >
                                       Active {runtime?.active ?? 0}
                                     </span>

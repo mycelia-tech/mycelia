@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DiarizationSchedulerStatus } from "@/components/DiarizationScheduler";
+import {
+  DiarizationJobStatus,
+  type DiarizationSchedulerStatus,
+} from "@/components/DiarizationScheduler";
 import { api } from "@/lib/api";
 import AudioPipelinePage from "./AudioPipelinePage";
 
@@ -107,4 +110,43 @@ describe("archive diarization scheduling", () => {
     expect(screen.queryByRole("group", { name: "Diarization mode" }))
       .toBeNull();
   });
+});
+
+it("Jobs counts actual Python recordings separately from active queue entries", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      if (url !== "/api/audio/pipeline/live") throw new Error(url);
+      return Response.json({
+        checkedAt: new Date(),
+        scheduler: {
+          mode: "auto",
+          running: 0,
+          limit: 2,
+          reason: "local_capacity",
+        },
+        jobs: { available: true, active: 2 },
+      });
+    }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <DiarizationJobStatus />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const status = await screen.findByRole("status", {
+    name: "Diarization scheduler",
+  });
+  await waitFor(() =>
+    expect(status.textContent).toContain("0 active recordings · limit 2")
+  );
+  expect(status.textContent).toContain("Waiting for a local process slot");
+  expect(
+    screen.getByRole("link", { name: "Diarization mode · Auto" }).getAttribute(
+      "href",
+    ),
+  )
+    .toBe("/audio/pipeline");
 });
