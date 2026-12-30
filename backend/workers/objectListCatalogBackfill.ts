@@ -65,6 +65,18 @@ const capability: JobCapability = {
     { resource: "objects", action: "update", effect: "allow" },
   ],
   maxConcurrency: 1,
+  // Only installations with a previously active v2 catalog request an
+  // upgrade. New and intentionally unprepared catalogs stay manual.
+  triggers: { sources: [], interval: 0 },
+  hasPendingWork: async ({ mongo }) => {
+    const upgrade = await mongo({
+      action: "findOne",
+      collection: "object_list_state",
+      query: { _id: "catalog", entityTypingRepairPending: true },
+      options: { projection: { _id: 1 } },
+    });
+    return upgrade ? 1 : 0;
+  },
   use,
 };
 

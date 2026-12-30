@@ -2,6 +2,11 @@ import { expect } from "@std/expect";
 import { Auth } from "@/lib/auth/core.server.ts";
 import { getObjectsResource } from "./resource.server.ts";
 import { withFixtures } from "@/tests/fixtures.server.ts";
+import { getMongoResource } from "@/lib/mongo/core.server.ts";
+import { correctObjectListCategories } from "@/lib/mongo/changeStream.worker.ts";
+import { buildUntypedScanFilters } from "#/workers/entityTyping.ts";
+import catalogJob from "#/workers/objectListCatalogBackfill.ts";
+import { up as upgradeCatalog, down as downgradeCatalog } from "#/migrations/0104_entity_typing_catalog.ts";
 import { OBJECT_LIST_INDEXES } from "../../../migrations/0051_object_list_catalog.ts";
 
 async function warmMongo(db: any): Promise<void> {
@@ -325,5 +330,156 @@ Deno.test(
     expect(await pending()).toBe(1);
     await update("isPlace", true);
     expect(await pending()).toBe(0);
+  }),
+);
+
+Deno.test(
+  "v2 upgrade discards the old cursor, resumes batches and only publishes a verified backlog",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    await warmMongo(db);
+    const mongo = getMongoResource(admin);
+    const objects = getObjectsResource(admin);
+    const rows = db.collection("objects");
+    const state = db.collection("object_list_state");
+    const snapshots = db.collection("jobs_dashboard_snapshots");
+    const catalog = { _id: "catalog" };
+    const saved = { _id: "exact_backlog:v1" };
+    const updatedAt = new Date(1);
+    const classified = {
+      name: "Already processed",
+      _listCategories: ["other"],
+      _entityTypingPending: true,
+      metadata: { aiProvenance: { entityTyping: { type: "other" } } },
+      updatedAt,
+    };
+    const { insertedIds } = await rows.insertMany([
+      classified,
+      { name: "Unprocessed" },
+      { name: "Manual", isPerson: false },
+      { name: "  " },
+      { name: "Marker", metadata: { aiProvenance: { entityTyping: null } } },
+    ]);
+    await state.insertOne({
+      ...catalog,
+      schemaVersion: 2,
+      ready: true,
+      entityTypingReady: true,
+      lastBackfilledId: insertedIds[4],
+    });
+    await snapshots.insertOne({
+      ...saved,
+      data: {
+        backlogs: {
+          entity_typing: {
+            ready: 23,
+            readyStatus: "exact",
+            readyAsOf: new Date(),
+          },
+          tagger: { ready: 4 },
+        },
+      },
+    });
+    const pending = () =>
+      catalogJob.hasPendingWork!({ mongo, reason: "startup" });
+    const step = () => objects({ action: "repairListCatalog", batchSize: 2 });
+    await upgradeCatalog(db);
+    expect(await pending()).toBe(1);
+    expect(await state.findOne(catalog)).toMatchObject({
+      schemaVersion: 3,
+      entityTypingReady: false,
+      lastBackfilledId: null,
+    });
+    expect((await snapshots.findOne(saved))?.data.backlogs).toMatchObject({
+      entity_typing: { ready: null, readyStatus: "unavailable" },
+      tagger: { ready: 4 },
+    });
+    expect(await step()).toMatchObject({ processed: 2, ready: false });
+    await upgradeCatalog(db);
+    expect(await pending()).toBe(1);
+    expect((await state.findOne(catalog))?.lastBackfilledId).toEqual(
+      insertedIds[1],
+    );
+    expect(await rows.findOne({ _id: insertedIds[0] })).toMatchObject({
+      _entityTypingPending: false,
+      updatedAt,
+      metadata: classified.metadata,
+    });
+    expect(await step()).toMatchObject({ processed: 2, ready: false });
+    // Interleave drift behind the cursor. Category parity alone cannot catch this.
+    await rows.updateOne({ _id: insertedIds[0] }, {
+      $set: { _entityTypingPending: true },
+    });
+    expect(await step()).toMatchObject({
+      ready: false,
+      lastBackfilledId: null,
+      validation: { pendingMismatched: 1 },
+    });
+    expect((await state.findOne(catalog))?.entityTypingReady).toBe(false);
+    await step();
+    await step();
+    expect(await step()).toMatchObject({
+      ready: true,
+      validation: { pendingMismatched: 0 },
+    });
+    expect(await pending()).toBe(0);
+    const scan = await rows.find(buildUntypedScanFilters(false)).toArray();
+    const flagged = await rows.find({ _entityTypingPending: true }).toArray();
+    expect(flagged).toEqual(scan);
+    expect(flagged.map((row: any) => row.name)).toEqual(["Unprocessed"]);
+    // Replaying this migration must not reset a validated catalog or a fresh metric.
+    await snapshots.updateOne(saved, {
+      $set: {
+        "data.backlogs.entity_typing": {
+          catalogSchemaVersion: 3,
+          ready: 1,
+          readyStatus: "exact",
+        },
+      },
+    });
+    await upgradeCatalog(db);
+    expect((await state.findOne(catalog))?.entityTypingReady).toBe(true);
+    expect((await snapshots.findOne(saved))?.data.backlogs.entity_typing.ready)
+      .toBe(1);
+    await downgradeCatalog(db);
+    expect(await state.findOne(catalog)).toMatchObject({
+      schemaVersion: 2,
+      entityTypingReady: false,
+      lastBackfilledId: null,
+    });
+    await upgradeCatalog(db);
+    expect(await pending()).toBe(0);
+    expect(await rows.countDocuments()).toBe(5);
+  }),
+);
+
+Deno.test(
+  "catalog corrector rechecks typing inputs before repairing external writes",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    const objects = getObjectsResource(admin);
+    const rows = db.collection("objects");
+    const { insertedId } = await objects({
+      action: "create",
+      object: { name: "Unclassified" },
+    });
+    const before = await rows.findOne({ _id: insertedId });
+    const marker = "metadata.aiProvenance.entityTyping";
+    await rows.updateOne({ _id: insertedId }, {
+      $set: { [marker]: { type: "other" } },
+    });
+    const stale = { ...before, _entityTypingPending: false };
+    await correctObjectListCategories(db, "update", stale);
+    const corrected = await rows.findOne({ _id: insertedId });
+    expect(corrected?._entityTypingPending).toBe(false);
+    expect(corrected?.updatedAt).toEqual(before?.updatedAt);
+    expect(await correctObjectListCategories(db, "update", corrected)).toBe(
+      false,
+    );
+    await expect(objects({
+      action: "update",
+      id: String(insertedId),
+      version: 1,
+      field: "_entityTypingPending",
+      value: true,
+    })).rejects.toThrow("Internal object projection fields");
   }),
 );

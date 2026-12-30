@@ -184,21 +184,21 @@ Deno.test(
 );
 
 Deno.test(
-  "history records the version written even when a second edit precedes the refresh",
+  "update response and history retain the written version during a racing edit",
   withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
     const objects = await getObjectsResource(admin);
     const { insertedId } = await objects({ action: "create", object: { name: "Before" } });
     const id = insertedId.toString();
-    // Insert the second writer between the CAS and the read of the current
-    // document, without timing assumptions. Restore the driver in all cases.
+    // Commit a second write after Mongo applied ours, before the caller can
+    // see the response. A separate read here would incorrectly return v3.
     const prototype = Object.getPrototypeOf(db.collection("objects"));
-    const update = prototype.updateOne;
+    const update = prototype.findOneAndUpdate;
     let advanced = false;
-    prototype.updateOne = async function (...args: any[]) {
+    prototype.findOneAndUpdate = async function (...args: any[]) {
       const result = await update.apply(this, args);
       if (this.collectionName === "objects" && args[0]._id?.toString() === id &&
-        args[0].version === 1 && result.matchedCount === 1) {
-        const second = await update.call(this, { _id: insertedId, version: 2 }, {
+        args[0].version === 1 && result?.version === 2) {
+        const second = await this.updateOne({ _id: insertedId, version: 2 }, {
           $set: { name: "After", version: 3 },
         });
         advanced = second.matchedCount === 1;
@@ -206,9 +206,10 @@ Deno.test(
       return result;
     };
     try {
-      await objects({ action: "update", id, version: 1, field: "summaries", value: [] });
+      const saved = await objects({ action: "update", id, version: 1, field: "summaries", value: [] });
+      expect(saved).toMatchObject({ name: "Before", version: 2, summaries: [] });
     } finally {
-      prototype.updateOne = update;
+      prototype.findOneAndUpdate = update;
     }
     expect(advanced).toBe(true);
     const history = await objects({ action: "getHistory", id });

@@ -68,7 +68,7 @@ export function deriveEntityTypingPending(
   if (!name) return false;
   if (OBJECT_LIST_TYPE_FLAGS.some(([flag]) => flag in doc)) return false;
   const metadata = doc.metadata as Record<string, any> | undefined;
-  return metadata?.aiProvenance?.entityTyping == null;
+  return metadata?.aiProvenance?.entityTyping === undefined;
 }
 
 export function withObjectListCategories<T extends Record<string, unknown>>(

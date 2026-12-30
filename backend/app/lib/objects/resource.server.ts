@@ -40,6 +40,11 @@ const zIcon = z.union([
   }),
 ]);
 
+function isCatalogField(field: string) {
+  const root = field.split(".", 1)[0];
+  return root === "_listCategories" || root === "_entityTypingPending";
+}
+
 const zObjectInput = z.object({
   name: z.string().min(1).describe(
     "Display name of the object (person, event, place, relationship, or promise)",
@@ -122,9 +127,7 @@ const zObjectInput = z.object({
   ),
 }).loose().refine(
   (object) =>
-    !Object.keys(object).some((field) =>
-      field === "_listCategories" || field.startsWith("_listCategories.")
-    ),
+    !Object.keys(object).some(isCatalogField),
   { message: "Internal object projection fields cannot be supplied" },
 );
 
@@ -147,9 +150,7 @@ const updateObjectSchema = z.object({
     "Current version number for optimistic locking. Get this from the object first. Update fails if version changed.",
   ),
   field: z.string().refine(
-    (field) =>
-      field !== "_listCategories" &&
-      !field.startsWith("_listCategories."),
+    (field) => !isCatalogField(field),
     { message: "Internal object projection fields cannot be updated" },
   ).describe(
     "Dot-notation path to the field to update (e.g., 'name', 'details', 'icon.text', 'timeRanges'). Set to null to remove field.",
@@ -504,7 +505,7 @@ export function stripObjectListInternals(value: any): any {
   }
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, nested]) =>
-      key === "_listCategories" ? [] : [[key, stripObjectListInternals(nested)]]
+      isCatalogField(key) ? [] : [[key, stripObjectListInternals(nested)]]
     ),
   );
 }
@@ -1370,7 +1371,7 @@ export class ObjectsResource
           if (input.field === "metadata.aiProvenance") {
             next.metadata = { aiProvenance: input.value };
           } else if (input.field === typingPath) {
-            next.metadata = { aiProvenance: { entityTyping: input.value } };
+            next.metadata = { aiProvenance: { entityTyping: input.value ?? undefined } };
           } else if (input.field.startsWith(typingPath + ".")) {
             // Setting a child creates the marker. Unsetting one never removes it.
             if (input.value != null) {
@@ -1385,33 +1386,27 @@ export class ObjectsResource
           updateDoc.$set._entityTypingPending = deriveEntityTypingPending(next);
         }
 
-        // Check the version at the write too. Even an unrelated field edit
-        // must never reset the version used to protect summary history.
-        const write = await mongo({
-          action: "updateOne",
+        // The response is the base for the next autosave. A separate read
+        // could acknowledge another client's later edit as our own.
+        const result = await mongo({
+          action: "findOneAndUpdate",
           collection: "objects",
           query: { _id: objectId, version: current.version ?? null },
           update: updateDoc,
-        });
-
-        const result = await mongo({
-          action: "findOne",
-          collection: "objects",
-          query: { _id: objectId },
+          options: { returnDocument: "after" },
         });
 
         if (!result) {
-          const error: any = new Error("Update failed");
-          error.code = 500;
-          throw error;
-        }
-
-        if (write.matchedCount === 0) {
+          const latest = await mongo({
+            action: "findOne",
+            collection: "objects",
+            query: { _id: objectId },
+          });
           const error: any = new Error("Object was modified by another user");
           error.code = 409;
-          error.current = result.version ?? 0;
+          error.current = latest?.version ?? 0;
           error.expected = input.version;
-          error.latestObject = result;
+          error.latestObject = latest;
           throw error;
         }
 
@@ -1420,8 +1415,7 @@ export class ObjectsResource
           objectId,
           "update",
           actor,
-          // The read after our conditional write may already see a later edit.
-          currentVersion + 1,
+          result.version,
           input.field,
           oldValue,
           input.value,

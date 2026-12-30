@@ -52,6 +52,7 @@ Deno.test("object category corrector is idempotent and ignores its own update", 
       _id: "object-1",
       isPerson: true,
       _listCategories: ["person"],
+      _entityTypingPending: false,
     }, { updatedFields: { name: "Renamed" } }),
   ).toBe(false);
 
@@ -76,6 +77,12 @@ Deno.test("object category corrector is idempotent and ignores its own update", 
 Deno.test("object derived catalog updates do not publish or refresh density", () => {
   const catalogUpdate = { updatedFields: { _listCategories: ["person"] } };
   expect(isObjectCatalogOnlyChange("update", catalogUpdate)).toBe(true);
+  expect(isObjectCatalogOnlyChange("update", {
+    updatedFields: { _entityTypingPending: false, _listCategories: ["other"] },
+  })).toBe(true);
+  expect(isObjectCatalogOnlyChange("update", {
+    updatedFields: { _entityTypingPending: true, name: "Now named" },
+  })).toBe(false);
   expect(shouldRefreshObjectDensity("update", catalogUpdate)).toBe(false);
 });
 
@@ -137,11 +144,13 @@ Deno.test("catalog validation coalesces ids into one compact bounded query", asy
             Promise.resolve([
               {
                 _id: "object-1",
+                _entityTypingPending: false,
                 isPerson: true,
                 _listCategories: ["person"],
               },
               {
                 _id: "object-2",
+                _entityTypingPending: false,
                 isEvent: true,
                 _listCategories: ["event"],
               },

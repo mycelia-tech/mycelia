@@ -127,7 +127,7 @@ export type EntityTypingJobData = z.infer<typeof schema>;
 
 export function buildUntypedScanFilters(force: boolean): Record<string, any> {
   const filters: Record<string, any> = {
-    name: { $exists: true, $ne: "" },
+    name: { $type: "string", $regex: "\\S" },
   };
   for (const field of TYPE_FLAG_FIELDS) {
     filters[field] = { $exists: false };

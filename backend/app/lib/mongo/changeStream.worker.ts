@@ -7,7 +7,9 @@ import { publishEvent } from "@/lib/events/publisher.ts";
 import { invalidateLocationPointCount } from "@/lib/location/point-count-cache.ts";
 import type { ChangeStreamDocument } from "mongodb";
 import { debounce } from "@std/async/debounce";
+import { pendingTypingExpression } from "@/lib/objects/list-catalog.ts";
 import {
+  deriveEntityTypingPending,
   deriveObjectListCategories,
   OBJECT_LIST_TYPE_FLAGS,
 } from "@/lib/objects/list-categories.ts";
@@ -70,6 +72,9 @@ export const DATABASE_CHANGE_PIPELINE = [
 
 const OBJECT_CATALOG_CORRECTOR_PROJECTION = {
   _listCategories: 1,
+  _entityTypingPending: 1,
+  name: 1,
+  "metadata.aiProvenance.entityTyping": 1,
   ...Object.fromEntries(OBJECT_LIST_TYPE_FLAGS.map(([flag]) => [flag, 1])),
 };
 
@@ -227,7 +232,9 @@ export function isObjectCatalogOnlyChange(
 ): boolean {
   if (operationType !== "update") return false;
   const changedFields = normalizeChangedFields(updateDescription);
-  return changedFields.length === 1 && changedFields[0] === "_listCategories";
+  return changedFields.length > 0 && changedFields.every((field) =>
+    field === "_listCategories" || field === "_entityTypingPending"
+  );
 }
 
 export function shouldRefreshObjectDensity(
@@ -258,11 +265,12 @@ export async function correctObjectListCategories(
   let candidate = document;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const expected = deriveObjectListCategories(candidate);
+    const pending = deriveEntityTypingPending(candidate);
     const current = Array.isArray(candidate._listCategories)
       ? candidate._listCategories
       : [];
     if (
-      current.length === expected.length &&
+      candidate._entityTypingPending === pending && current.length === expected.length &&
       current.every((value: unknown, index: number) =>
         value === expected[index]
       )
@@ -277,20 +285,17 @@ export async function correctObjectListCategories(
       ]),
     );
     const result = await db.collection("objects").updateOne(
-      { _id: candidate._id, ...flagSnapshot },
-      { $set: { _listCategories: expected } },
+      {
+        _id: candidate._id, ...flagSnapshot,
+        $expr: { $eq: [pendingTypingExpression(), pending] },
+      },
+      { $set: { _listCategories: expected, _entityTypingPending: pending } },
     );
     if (result.modifiedCount > 0) return true;
+    if (result.matchedCount) return false;
     const latest = await db.collection("objects").findOne(
       { _id: candidate._id },
-      {
-        projection: {
-          _listCategories: 1,
-          ...Object.fromEntries(
-            OBJECT_LIST_TYPE_FLAGS.map(([flag]) => [flag, 1]),
-          ),
-        },
-      },
+      { projection: OBJECT_CATALOG_CORRECTOR_PROJECTION },
     );
     if (!latest) return false;
     candidate = latest;
@@ -303,8 +308,9 @@ async function markObjectListCatalogNotReady(db: Db, error: unknown) {
     { _id: "catalog" },
     {
       $set: {
-        schemaVersion: 1,
         ready: false,
+        entityTypingReady: false,
+        lastBackfilledId: null,
         driftDetectedAt: new Date(),
         driftReason: error instanceof Error ? error.message : String(error),
       },

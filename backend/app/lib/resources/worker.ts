@@ -51,6 +51,7 @@ import {
 import { resolveLiveJobState } from "@/lib/jobs/job-live-state.ts";
 import { runExactCount } from "@/lib/jobs/exact-count.ts";
 import { deriveDiarizationErrorOutcomes } from "@/lib/jobs/diarization-error-outcome.ts";
+import { CATALOG_SCHEMA_VERSION } from "@/lib/objects/list-catalog.ts";
 import { buildWorkerCatalog } from "@/lib/jobs/worker-catalog.ts";
 import {
   assertCanRunWorkerFromJobs,
@@ -2207,7 +2208,7 @@ export class JobsResource implements Resource<WorkerProgressRequest, any> {
       query: { _id: "catalog" },
       options: { projection: { schemaVersion: 1, entityTypingReady: 1 } },
     });
-    const untypedObjects = objectCatalogState?.schemaVersion >= 2 &&
+    const untypedObjects = objectCatalogState?.schemaVersion === CATALOG_SCHEMA_VERSION &&
         objectCatalogState?.entityTypingReady === true
       ? await runExactCount(
         () =>
@@ -2226,7 +2227,7 @@ export class JobsResource implements Resource<WorkerProgressRequest, any> {
         value: null,
         status: "unavailable" as const,
         warning:
-          "Object catalog v2 is not ready. Run Object-list catalog backfill to prepare the indexed entity-typing count.",
+          "Object catalog v3 is not ready. Run Object-list catalog backfill to prepare the indexed entity-typing count.",
       };
 
     const failedCounts = Object.fromEntries(
@@ -2290,6 +2291,7 @@ export class JobsResource implements Resource<WorkerProgressRequest, any> {
           failedJobsUnretried: Number(failedCounts.tagger ?? 0),
         },
         entity_typing: {
+          catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
           ready: untypedObjects.value,
           readyStatus: untypedObjects.status,
           ...(untypedObjects.status !== "exact"
