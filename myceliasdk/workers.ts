@@ -8,16 +8,22 @@ const summaryJobFields = new Set([
 ]);
 
 export function isJobOnlyField(worker: string, key: string): boolean {
-  return worker === "summarization" &&
-    summaryJobFields.has(key.split(".", 1)[0]);
+  const field = key.split(".", 1)[0];
+  if (worker === "speakerIdentitySourceIndex") {
+    // Only a specific rebuild can choose its starting point.
+    return field === "force" || field === "cursor";
+  }
+  return worker === "summarization" && summaryJobFields.has(field);
 }
 
-/** Read legacy settings without exposing per-recording values to other jobs. */
+/** Read legacy settings without exposing per-job values to other jobs. */
 export function sharedWorkerDefaults<T>(
   worker: string,
   defaults: Record<string, T>,
 ): Record<string, T> {
-  if (worker !== "summarization") return defaults;
+  if (worker !== "summarization" && worker !== "speakerIdentitySourceIndex") {
+    return defaults;
+  }
   return Object.fromEntries(
     Object.entries(defaults).filter(([key]) => !isJobOnlyField(worker, key)),
   );

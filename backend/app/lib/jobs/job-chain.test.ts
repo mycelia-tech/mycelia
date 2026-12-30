@@ -1,4 +1,7 @@
 import { expect } from "@std/expect";
+import { sharedWorkerDefaults } from "@myceliasdk/workers.ts";
+import type { JobData } from "./types.ts";
+import { fillWorkerDefaults } from "./worker-defaults.ts";
 import {
   getContinuationJobData,
   getContinuationPriority,
@@ -156,13 +159,20 @@ Deno.test("diarization continuation normalizes Python UTC offsets", () => {
 });
 
 Deno.test("forced source rebuild resumes instead of restarting every batch", () => {
-  expect(getContinuationJobData({
-    type: "speakerIdentitySourceIndex",
-    force: true,
-    batchSize: 200,
-  }, { cursor: "6a8d00000000000000000010" })).toEqual({
-    type: "speakerIdentitySourceIndex",
-    batchSize: 200,
-    cursor: "6a8d00000000000000000010",
-  });
+  const type = "speakerIdentitySourceIndex";
+  const defaults = { force: true, cursor: "legacy", batchSize: 100 };
+  const cursor = "6a8d00000000000000000010";
+  const next = getContinuationJobData(
+    { type, force: true, batchSize: 200 },
+    { cursor },
+  ) as JobData;
+  expect(next).toEqual({ type, force: false, batchSize: 200, cursor });
+  expect(sharedWorkerDefaults(type, defaults)).toEqual({ batchSize: 100 });
+  for (const phase of ["enqueue", "execute"] as const) {
+    const auto: JobData = { type };
+    fillWorkerDefaults(auto, defaults, phase);
+    expect(auto).toEqual({ type, batchSize: 100 });
+    fillWorkerDefaults(next, defaults, phase);
+    expect(next).toEqual({ type, force: false, batchSize: 200, cursor });
+  }
 });

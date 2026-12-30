@@ -49,7 +49,7 @@ export function getContinuationJobData(
   }
   const continuation = { ...data };
   // Force starts a new build once. Subsequent batches resume that build.
-  if (data.type === "speakerIdentitySourceIndex") delete continuation.force;
+  if (data.type === "speakerIdentitySourceIndex") continuation.force = false;
   if (
     (data.type === "diarization" || data.type === "speakerIdentity") &&
     typeof result?.campaignId === "string" && result.campaignId.length > 0

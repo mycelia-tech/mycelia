@@ -731,7 +731,7 @@ const WorkerDetailPage = () => {
                   />
                   {jobOnly && (
                     <p className="mt-1 text-xs text-muted-foreground" role="status">
-                      Set this field on an individual recording.
+                      Set this field on an individual job.
                     </p>
                   )}
                 </div>

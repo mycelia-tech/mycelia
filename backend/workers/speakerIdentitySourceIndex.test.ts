@@ -3,6 +3,8 @@ import { type Db, ObjectId } from "mongodb";
 import { withFixtures } from "@/tests/fixtures.server.ts";
 import { use } from "./speakerIdentitySourceIndex.ts";
 import { getContinuationJobData } from "@/lib/jobs/job-chain.ts";
+import { fillWorkerDefaults } from "@/lib/jobs/worker-defaults.ts";
+import type { JobData } from "@/lib/jobs/types.ts";
 
 Deno.test(
   "published source prefix is reused exactly once across batches and retries",
@@ -78,8 +80,11 @@ Deno.test(
     const forced = { ...data, force: true };
     const start = await run(forced);
     expect(start.hasMore).toBe(true);
-    expect((await run(getContinuationJobData(forced, start))).totalProcessed)
-      .toBe(103);
+    const continuation = getContinuationJobData(forced, start) as JobData;
+    for (const phase of ["enqueue", "execute"] as const) {
+      fillWorkerDefaults(continuation, { force: true }, phase);
+    }
+    expect((await run(continuation)).totalProcessed).toBe(103);
     expect(await summaries((await snapshot()).publishedBuildId)).toEqual(
       expected,
     );

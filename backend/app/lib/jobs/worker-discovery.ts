@@ -99,7 +99,11 @@ export class WorkerDiscoveryManager {
     overrides: Record<string, any>,
   ): Promise<void> {
     if (Object.keys(overrides).some((key) => isJobOnlyField(name, key))) {
-      throw new Error("Set recording notes and targets on an individual job");
+      throw new Error(
+        name === "speakerIdentitySourceIndex"
+          ? "Set force and cursor on an individual index job"
+          : "Set recording notes and targets on an individual job",
+      );
     }
     const auth = await getServerAuth();
     const mongo = await getMongoResource(auth);
