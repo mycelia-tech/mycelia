@@ -6,6 +6,7 @@ import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
 
 import {
+  CLOSE_AFTER_MS,
   MAX_GAP_MS,
   MAX_SEQUENCE_LENGTH,
 } from "@/lib/transcription-constants.ts";
@@ -32,6 +33,35 @@ export const transcriptionSequencePendingQuery = {
   transcription_sequence_id: { $eq: null, $exists: false },
   original_id: { $exists: true, $ne: null },
 } as const;
+
+type PendingChunk = {
+  original_id: ObjectId;
+  index: number;
+  ingested_at?: Date;
+};
+
+// A live source sends chunks faster than a sentence necessarily ends.
+// Hold the growing tail until a real pause, a full window or an idle minute.
+// Legacy chunks without ingestion times keep their immediate eligibility.
+async function tailDeadline(
+  mongo: (input: any) => Promise<any>,
+  newest: PendingChunk,
+): Promise<number | undefined> {
+  if (newest.ingested_at == null) return;
+  const deadline = +new Date(newest.ingested_at) + CLOSE_AFTER_MS;
+  if (!Number.isFinite(deadline) || deadline <= Date.now()) return;
+  const next = await mongo({
+    action: "findOne",
+    collection: "audio_chunks",
+    query: {
+      original_id: newest.original_id,
+      index: newest.index + 1,
+    },
+    options: { projection: { "vad.has_speech": 1, "vad.error": 1 } },
+  });
+  if (next?.vad?.has_speech === false && next.vad.error == null) return;
+  return deadline;
+}
 
 function getLastChunk(seq: SpeechSequence) {
   return seq.chunks[seq.chunks.length - 1];
@@ -64,6 +94,7 @@ async function* getSpeechSequences(
         start: 1,
         index: 1,
         vad: 1,
+        ingested_at: 1,
         transcription_sequence_id: 1,
       },
     },
@@ -228,6 +259,7 @@ const capability: JobCapability = {
     status: z.literal("success"),
     processed: z.number(),
     hasMore: z.boolean(),
+    recheckAt: z.number().optional(),
   })),
   policies: [
     { resource: "transcription/audio", action: "createSequence", effect: "allow" },
@@ -240,18 +272,35 @@ const capability: JobCapability = {
     },
   ],
   maxConcurrency: 1,
-  hasPendingWork: async ({ mongo }) => {
+  hasPendingWork: async ({ mongo, scheduleRecheck }) => {
     const pending = await mongo({
       action: "find",
       collection: "audio_chunks",
       query: transcriptionSequencePendingQuery,
       options: {
-        projection: { _id: 1 },
+        projection: { _id: 0, original_id: 1, index: 1, ingested_at: 1 },
         hint: "audio_chunks_sequence_pending_stats",
-        limit: 1,
+        limit: MAX_SEQUENCE_LENGTH,
       },
-    }) as unknown[];
-    return pending.length > 0 ? 1 : 0;
+    }) as PendingChunk[];
+    if (!pending.length) return 0;
+    // Avoid starting a subprocess per chunk for a single live recording.
+    // A larger or mixed backlog is grouped and checked again by the worker.
+    if (scheduleRecheck && pending.length < MAX_SEQUENCE_LENGTH) {
+      pending.sort((a, b) => b.index - a.index);
+      const newest = pending[0];
+      if (pending.every((c, i) =>
+        String(c.original_id) === String(newest.original_id) &&
+        c.index === newest.index - i
+      )) {
+        const deadline = await tailDeadline(mongo, newest);
+        if (deadline != null) {
+          scheduleRecheck(deadline - Date.now());
+          return 0;
+        }
+      }
+    }
+    return 1;
   },
   use: async (job) => {
     const jwt = Deno.env.get("MYCELIA_JWT")!;
@@ -264,6 +313,7 @@ const capability: JobCapability = {
     let processedCount = 0;
     let sequencesCreated = 0;
     let hasMore = false;
+    let recheckAt: number | undefined;
     const maxSequences = 30;
 
     for await (const seq of getSpeechSequences(mongo, maxSequences + 1)) {
@@ -272,6 +322,13 @@ const capability: JobCapability = {
         break;
       }
 
+      if (!seq.isPartial && !seq.isContinuation && seq.chunks.length < MAX_SEQUENCE_LENGTH) {
+        const deadline = await tailDeadline(mongo, seq.chunks[0]);
+        if (deadline != null) {
+          recheckAt = Math.min(recheckAt ?? deadline, deadline);
+          continue;
+        }
+      }
       const seqStart = getSequenceStart(seq);
       const firstChunk = seq.chunks[0];
       const lastChunk = getLastChunk(seq);
@@ -288,7 +345,12 @@ const capability: JobCapability = {
       });
     }
 
-    return { status: "success", processed: processedCount, hasMore };
+    return {
+      status: "success",
+      processed: processedCount,
+      hasMore,
+      ...(recheckAt != null ? { recheckAt } : {}),
+    };
   },
   triggers: {
     retryWhenBusy: true,

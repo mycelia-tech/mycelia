@@ -328,6 +328,12 @@ export async function startWorkers() {
         JSON.stringify(job.returnvalue),
       );
 
+      if (
+        jobType === "transcription_sequence_creator" &&
+        typeof job.returnvalue?.recheckAt === "number"
+      ) {
+        triggerManager.scheduleRecheck(jobType, job.returnvalue.recheckAt - Date.now());
+      }
       if (shouldScheduleGenericContinuation(job.data, job.returnvalue)) {
         console.log(
           `[${jobType}] Scheduling another job for ${job.data.type} because hasMore is true`,
