@@ -54,7 +54,12 @@ export function recordingLanguage(
   if (words && cyrillic / words >= 0.35) {
     return hasRussian && !otherCyrillic ? "ru" : "auto";
   }
-  if (englishWords.size >= 2 && englishCount / words >= 0.1) return "en";
+  // A few English function words in a longer non-English discussion
+  // should leave the choice to the multilingual prompt. The Cyrillic
+  // portion has its own threshold above.
+  if (englishWords.size >= 2 && englishCount / (words - cyrillic) >= 0.2) {
+    return "en";
+  }
   return "auto";
 }
 
