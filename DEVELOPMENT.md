@@ -1841,7 +1841,9 @@ which statements each line supports, so verify important claims against speech.
 Optional `recordingNotes` are limited to 4,000 characters and one recording or
 range. Entering notes requests inference even on short clips. They are stored
 with the job and summary, separate from the system prompt. Batch jobs never
-inherit them. Manual regeneration appends a version and keeps previous stars.
+inherit them. Worker settings reject `recordingNotes`, `objectId`, `start`, and
+`end` for summarization. Both enqueue and execution ignore legacy defaults for
+these fields. Manual regeneration appends a version and keeps previous stars.
 Jobs targeting an object require one clip. Explicit bounds must fit inside it.
 Batch selection and bulk reruns exclude multi-clip conversations. Use Export
 meeting for those. A single-object request fails before reading speech if

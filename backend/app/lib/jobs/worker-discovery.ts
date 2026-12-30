@@ -2,6 +2,7 @@ import { ObjectId } from "bson";
 import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { getServerAuth } from "@/lib/auth/core.server.ts";
 import { jobRegistry } from "./job-registry.ts";
+import { isJobOnlyField, sharedWorkerDefaults } from "@myceliasdk/workers.ts";
 import type { WorkerEntry } from "@myceliasdk/config.ts";
 
 /**
@@ -85,7 +86,9 @@ export class WorkerDiscoveryManager {
       query: { name },
     });
     
-    return worker?.defaultOverrides;
+    return worker?.defaultOverrides
+      ? sharedWorkerDefaults(name, worker.defaultOverrides)
+      : undefined;
   }
   
   /**
@@ -95,6 +98,9 @@ export class WorkerDiscoveryManager {
     name: string,
     overrides: Record<string, any>,
   ): Promise<void> {
+    if (Object.keys(overrides).some((key) => isJobOnlyField(name, key))) {
+      throw new Error("Set recording notes and targets on an individual job");
+    }
     const auth = await getServerAuth();
     const mongo = await getMongoResource(auth);
     
@@ -167,12 +173,20 @@ export class WorkerDiscoveryManager {
     const auth = await getServerAuth();
     const mongo = await getMongoResource(auth);
     
-    return await mongo({
+    const workers: WorkerEntry[] = await mongo({
       action: "find",
       collection: "workers",
       query: {},
       options: { sort: { name: 1 } },
     });
+    return workers.map((worker) =>
+      worker.defaultOverrides
+        ? {
+          ...worker,
+          defaultOverrides: sharedWorkerDefaults(worker.name, worker.defaultOverrides),
+        }
+        : worker
+    );
   }
 }
 

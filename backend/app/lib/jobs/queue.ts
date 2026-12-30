@@ -24,6 +24,7 @@ import {
   applySummarizationDefaults,
   type SummarizationDefaults,
 } from "./summarization-defaults.ts";
+import { fillWorkerDefaults } from "./worker-defaults.ts";
 import { sanitizeEnqueueData } from "./enqueue-data.ts";
 import { TranscriptionResource } from "@/lib/transcription/resource.server.ts";
 import { selectTranscriptionProvider } from "@/lib/transcription/provider-routing.ts";
@@ -1061,12 +1062,8 @@ export async function enqueueJob(
         defaultOverrides,
         summarizationDefaults,
       );
-    } else if (defaultOverrides) {
-      for (const [key, value] of Object.entries(defaultOverrides)) {
-        if (!(key in mergedData) || mergedData[key] === undefined) {
-          mergedData[key] = value;
-        }
-      }
+    } else {
+      fillWorkerDefaults(mergedData, defaultOverrides, "enqueue");
     }
   }
   mergedData = sanitizeEnqueueData(mergedData);

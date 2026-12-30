@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+import { isJobOnlyField, sharedWorkerDefaults } from "@myceliasdk/workers.ts";
 import { callResource } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -201,7 +202,10 @@ const WorkerDetailPage = () => {
         }
 
         setWorker(foundWorker);
-        setOverrides((defaultsResult as WorkerDefaults).defaults || {});
+        setOverrides(sharedWorkerDefaults(
+          workerType,
+          (defaultsResult as WorkerDefaults).defaults || {},
+        ));
         setError(null);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to fetch worker");
@@ -250,8 +254,10 @@ const WorkerDetailPage = () => {
     setOverrides((prev) => setNestedValue(prev, fieldName, null));
   };
 
+  const jobOnly = isJobOnlyField(workerType ?? "", newFieldName.trim());
+
   const handleAddCustomField = () => {
-    if (!newFieldName.trim()) return;
+    if (!newFieldName.trim() || jobOnly) return;
 
     let value: string | number | boolean;
     if (newFieldType === "number") {
@@ -291,7 +297,7 @@ const WorkerDetailPage = () => {
       }> = [];
 
       for (const [key, prop] of Object.entries(properties)) {
-        if (key === "type") continue;
+        if (key === "type" || (!prefix && isJobOnlyField(worker.name, key))) continue;
         const fullPath = prefix ? `${prefix}.${key}` : key;
         const isPropRequired = required.includes(key);
 
@@ -723,6 +729,11 @@ const WorkerDetailPage = () => {
                     placeholder="fieldName"
                     className="mt-1 font-mono"
                   />
+                  {jobOnly && (
+                    <p className="mt-1 text-xs text-muted-foreground" role="status">
+                      Set this field on an individual recording.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <Label htmlFor="new-field-type" className="text-xs">
@@ -771,7 +782,7 @@ const WorkerDetailPage = () => {
                 <Button
                   size="sm"
                   onClick={handleAddCustomField}
-                  disabled={!newFieldName.trim()}
+                  disabled={!newFieldName.trim() || jobOnly}
                 >
                   Add Field
                 </Button>

@@ -1,5 +1,6 @@
 import type { Job } from "bullmq";
 import type { JobData, JobResult } from "./types.ts";
+import { fillWorkerDefaults } from "./worker-defaults.ts";
 import { jobRegistry } from "./job-registry.ts";
 import { signJWT } from "@/lib/auth/tokens.ts";
 import { getServerAuth } from "@/lib/auth/core.server.ts";
@@ -86,14 +87,7 @@ async function executeJob(
   const defaultOverrides = await workerDiscovery.getDefaultOverrides(jobType);
 
   const mergedJobData = { ...job.data };
-  if (defaultOverrides) {
-    // Only apply overrides for fields not already in job data
-    for (const [key, value] of Object.entries(defaultOverrides)) {
-      if (!(key in mergedJobData)) {
-        mergedJobData[key] = value;
-      }
-    }
-  }
+  fillWorkerDefaults(mergedJobData, defaultOverrides, "execute");
 
   const policies = [
     ...(capability.manifest.policies || []),
