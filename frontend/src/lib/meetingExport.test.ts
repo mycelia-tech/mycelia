@@ -87,6 +87,15 @@ describe("Meeting export", () => {
     }], times)).toBe(expected);
   });
 
+  it("removes recording markup without editing inline or fenced code", () => {
+    const literal = "`2**3 + 4**2` and ``a ` **value**``\n\n" +
+      "~~~text\n# **code**\n- [ ] [01:02](/transcript?start=1&end=2)\n~~~";
+    const text = "## Tasks\n- [ ] **Calculate** " + literal;
+    const summary = { model: "notes", text, exportRanges: times };
+    expect(savedRecaps([{ ...item, summaries: [summary] }], times))
+      .toBe("Meeting\nTasks\n- Calculate " + literal);
+  });
+
   it("uses the starred summary and checks coverage metadata", () => {
     const single = {
       ...item,

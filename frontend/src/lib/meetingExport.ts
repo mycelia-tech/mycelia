@@ -1,4 +1,5 @@
 import { type MeetingRange, mergeRanges } from "@myceliasdk/meeting.ts";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { api } from "./api";
 
 export interface Conversation {
@@ -45,12 +46,43 @@ export function clipConversations(items: Conversation[], window: MeetingRange) {
 // Recaps are plain text in the meeting archive. Keep the complete note,
 // but omit server-relative transcript links and recording template markup.
 function recordingMarkdownToText(text: string) {
-  return text
-    .replace(/[ \t]*\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)/g, "")
-    .replace(/^#{1,6}[ \t]+/gm, "")
-    .replace(/^-[ \t]+\[ \][ \t]+/gm, "- ")
-    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
-    .trim();
+  // Remove only parsed markup, leaving code, escapes and literal examples
+  // untouched. Positions refer to the original string, including line breaks.
+  const root = fromMarkdown(text);
+  type Node = typeof root | (typeof root.children)[number];
+  const cuts: [number, number][] = [];
+  function visit(node: Node) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start == null || end == null) return;
+    if (node.type === "strong") {
+      cuts.push([start, start + 2], [end - 2, end]);
+    } else if (node.type === "heading" || node.type === "listItem") {
+      const prefix = node.type === "heading"
+        ? /^#{1,6}[ \t]+/
+        : /^-[ \t]+\[ \][ \t]+/;
+      const match = prefix.exec(text.slice(start, end));
+      if (match) {
+        cuts.push([start + (node.type === "listItem" ? 2 : 0), start + match[0].length]);
+      }
+    } else if (
+      node.type === "link" &&
+      /^\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)$/.test(text.slice(start, end))
+    ) {
+      let from = start;
+      while (from > 0 && /[ \t]/.test(text[from - 1])) from--;
+      cuts.push([from, end]);
+    }
+    if ("children" in node) node.children.forEach(visit);
+  }
+  visit(root);
+  let result = "";
+  let cursor = 0;
+  for (const [from, to] of cuts.sort(([a], [b]) => a - b)) {
+    result += text.slice(cursor, from);
+    cursor = Math.max(cursor, to);
+  }
+  return (result + text.slice(cursor)).trim();
 }
 
 export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
