@@ -42,6 +42,8 @@ export function applySummarizationDefaults(
 
   if (workerDefaults) {
     for (const [key, value] of Object.entries(workerDefaults)) {
+      // Written notes belong to one recording, never to a worker or batch.
+      if (key === "recordingNotes") continue;
       if (!(key in merged) || merged[key] === undefined) {
         merged[key] = value;
       }

@@ -41,6 +41,17 @@ export function clipConversations(items: Conversation[], window: MeetingRange) {
 
 // Summary provenance may cover an entire conversation or even intervening
 // gaps. A clipped selection must not inherit text from those other periods.
+// Recaps are plain text in the meeting archive. Keep the complete note,
+// but omit server-relative transcript links and recording template markup.
+function plainRecap(text: string) {
+  return text
+    .replace(/[ \t]*\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)/g, "")
+    .replace(/^#{1,6}[ \t]+/gm, "")
+    .replace(/^-[ \t]+\[ \][ \t]+/gm, "- ")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .trim();
+}
+
 export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
   return items.flatMap((item) => {
     const times = conversationRanges(item);
@@ -51,7 +62,7 @@ export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
       const covers = (part: MeetingRange) =>
         ranges.some((r) => r.start <= part.start && r.end >= part.end);
       if (times.every(covers) && summary.exportRanges.every(covers)) {
-        return [[item.name, summary.text].filter(Boolean).join("\n")];
+        return [[item.name, plainRecap(summary.text)].filter(Boolean).join("\n")];
       }
       return [];
     }
@@ -68,7 +79,7 @@ export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
     if (!text || !ranges.some((r) => r.start <= start && r.end >= end)) {
       return [];
     }
-    return [[item.name, text].filter(Boolean).join("\n")];
+    return [[item.name, plainRecap(text)].filter(Boolean).join("\n")];
   }).join("\n\n");
 }
 

@@ -1,3 +1,33 @@
+type StarTarget = { jobId?: string; date: Date | string; starred?: boolean };
+
+export function summaryStarChange(summary: StarTarget) {
+  return {
+    jobId: summary.jobId,
+    date: +new Date(summary.date),
+    starred: !summary.starred,
+  };
+}
+
+export function applySummaryStar<T extends StarTarget>(
+  history: T[] | undefined,
+  change: ReturnType<typeof summaryStarChange>,
+): T[] | undefined {
+  if (!history) return;
+  // Legacy versions predate job IDs. Never guess if the identity is ambiguous.
+  const matches = history.filter((item) =>
+    change.jobId
+      ? item.jobId === change.jobId
+      : !item.jobId && +new Date(item.date) === change.date
+  );
+  if (matches.length !== 1) return;
+  return history.map((item) => {
+    if (item === matches[0]) return { ...item, starred: change.starred };
+    // A pending unstar applies only to its target. Another tab may have
+    // selected a different version while this edit was waiting.
+    return change.starred && item.starred ? { ...item, starred: false } : item;
+  });
+}
+
 export type SummaryHistoryFilters = {
   start?: string;
   end?: string;
@@ -13,6 +43,7 @@ export function summaryPreview(text: string): string {
     /(?:^|\n)#{1,6}\s+(?:summary|резюме|сводка|краткое содержание)\s*\n([\s\S]*?)(?=\n#{1,6}\s|$)/i,
   );
   return (section?.[1] ?? text)
+    .replace(/[ \t]*\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^[#>*-]+\s*/gm, "")
     .replace(/\*\*|__/g, "")
@@ -39,6 +70,7 @@ export type SummaryHistoryEntry = {
     completionTokens?: number;
     totalTokens?: number;
     cost?: number;
+    partial?: boolean;
   };
   jobId?: string;
   jobState?: string;

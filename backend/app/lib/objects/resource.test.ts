@@ -158,6 +158,47 @@ Deno.test(
 );
 
 Deno.test(
+  "only one concurrent summary history update can commit a given version",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
+    const objects = await getObjectsResource(admin);
+    const created = await objects({ action: "create", object: { name: "Clip" } });
+    const id = created.insertedId.toString();
+    const writes = await Promise.allSettled(
+      ["star", "generated"].map((text) =>
+        objects({
+          action: "update",
+          id,
+          version: 1,
+          field: "summaries",
+          value: [{ text, date: new Date(), model: "small" }],
+        })
+      ),
+    );
+    expect(writes.filter((w) => w.status === "fulfilled")).toHaveLength(1);
+    const conflict = writes.find((w) => w.status === "rejected");
+    expect(conflict?.reason.code).toBe(409);
+    const saved = await objects({ action: "get", id });
+    expect(saved.version).toBe(2);
+    expect(saved.summaries).toHaveLength(1);
+  }),
+);
+
+Deno.test(
+  "a racing name edit cannot roll back the version protecting summaries",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
+    const objects = await getObjectsResource(admin);
+    const created = await objects({ action: "create", object: { name: "Clip" } });
+    const id = created.insertedId.toString();
+    const writes = await Promise.allSettled([
+      objects({ action: "update", id, version: 1, field: "name", value: "Edited" }),
+      objects({ action: "update", id, version: 1, field: "summaries", value: [] }),
+    ]);
+    expect(writes.filter((w) => w.status === "fulfilled")).toHaveLength(1);
+    expect(writes.find((w) => w.status === "rejected")?.reason.code).toBe(409);
+  }),
+);
+
+Deno.test(
   "update with wrong version throws 409 conflict",
   withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
     const objectsResource = await getObjectsResource(admin);

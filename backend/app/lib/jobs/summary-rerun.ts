@@ -82,6 +82,8 @@ export function buildSummaryRerunPipeline(
       $match: {
         isConversation: true,
         "summaries.0": { $exists: true },
+        "timeRanges.0": { $exists: true },
+        "timeRanges.1": { $exists: false },
         ...(input.artifactIds || input.afterObjectId
           ? {
             _id: {

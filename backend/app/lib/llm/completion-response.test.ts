@@ -114,3 +114,32 @@ Deno.test("empty-but-truncated responses report truncation, not emptiness", () =
     )
   ).toThrow("LLM_TRUNCATED_RESPONSE:");
 });
+
+Deno.test("a reasoning-only truncation suggests turning thinking off without disclosing content", () => {
+  for (const field of ["reasoning_content", "reasoning", "usage"]) {
+    const truncated = () =>
+      getChatCompletionText({
+        choices: [{
+          message: { content: "", [field]: "private" },
+          finish_reason: "length",
+        }],
+        usage: {
+          completion_tokens: 8192,
+          ...(field === "usage"
+            ? { completion_tokens_details: { reasoning_tokens: 8192 } }
+            : {}),
+        },
+      }, { requestedModel: "local", maxTokens: 8192 });
+    expect(truncated).toThrow("LLM_TRUNCATED_RESPONSE:");
+    expect(truncated).toThrow('reasoning set to "off"');
+    expect(truncated).not.toThrow("private");
+  }
+  expect(() =>
+    getChatCompletionText({
+      choices: [{
+        message: { content: "partial", reasoning: "private" },
+        finish_reason: "length",
+      }],
+    }, { requestedModel: "local" })
+  ).toThrow("Retry once");
+});

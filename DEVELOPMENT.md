@@ -1740,6 +1740,60 @@ If Redis reconnects, the hub restores its reference-counted channels and the
 frontend invalidates canonical API queries because Pub/Sub cannot replay events
 that were emitted during the delivery gap.
 
+The worker assembles recording prompts in `backend/app/lib/jobs/recording-notes.ts`.
+Migration `0099_recording_notes.ts` seeds Auto, Detailed and Actions. It selects
+Auto only for the original unedited paragraph default. Migrations
+`0102_compact_recording_notes.ts` and `0103_recording_auto_v3.ts` upgrade Auto
+in place only if its name and text still match the preceding version.
+Keep versioned prompt snapshots immutable so upgrades and rollbacks can
+recognize the installed text. The Qwen-tuned instructions are shared by
+models using Auto. Length, section order and evidence density are prompt
+guidance. The worker does not truncate the transcript or the returned note to
+meet a word target. Custom defaults and previous generations remain available.
+Each job snapshots the selected template at enqueue time. At generation time,
+`backend/app/lib/jobs/recording-language.ts` localizes the stock Auto V3
+instructions using speech alone, before adding timestamps, source IDs or notes.
+It estimates the 35% Russian threshold by word count and looks for common
+Russian or English words. Ambiguous input uses multilingual instructions
+without a fixed example. The worker normalizes the two reserved Markdown
+headings in Russian and English. If it finds stray words in the title or text,
+it can make one additional request to the same model and provider profile
+with fallback and reasoning disabled. The request contains up to 16 short
+fragments with nearby text from the generated note, and has an output limit
+of at most 512 tokens. Usage adds reported token counts and costs
+independently and marks partial totals when data is missing. Only validated
+substitutions are applied. An unavailable or invalid translation leaves the
+original wording intact. Custom templates bypass these steps. The saved
+summary includes the rendered system prompt.
+
+Summarization defaults to reasoning off and an 8,192-token output limit.
+When enabled, reasoning can exhaust that budget before a final answer.
+A response truncated during reasoning is rejected with a hint to turn it
+off. The worker never saves a truncated summary.
+
+Add `{{transcript_sources}}` to a custom template to opt in to
+numbered speech and links. The worker maps source IDs to filtered utterance
+ranges. It uses the CommonMark parser from the frontend Markdown stack
+(`mdast-util-from-markdown`) to discard model-supplied transcript links and
+reference definitions before resolving citations. The displayed offset
+is relative to the start of the recording range.
+The link opens the current transcript for that interval. The model chooses
+which statements each line supports, so verify important claims against speech.
+
+Optional `recordingNotes` are limited to 4,000 characters and one recording or
+range. Entering notes requests inference even on short clips. They are stored
+with the job and summary, separate from the system prompt. Batch jobs never
+inherit them. Manual regeneration appends a version and keeps previous stars.
+Jobs targeting an object require one clip. Explicit bounds must fit inside it.
+Batch processing and model reruns skip multi-clip conversations. Use Export
+meeting for those. A queued clip is checked before reading speech, before
+inference and again before the result is saved. Changed ranges that no
+longer contain the requested speech are skipped and the claim is released.
+The page applies pending star changes to the latest history by job ID or
+legacy timestamp. Object updates check the version at the MongoDB write.
+On a conflict the worker tries once to append to the latest history, reusing
+the existing response without calling the model again.
+
 Extraction and summarization triggers run every five minutes. Source failures
 are retained and retried with bounded exponential backoff:
 

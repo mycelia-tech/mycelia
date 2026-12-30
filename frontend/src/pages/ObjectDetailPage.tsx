@@ -58,6 +58,7 @@ import { MetadataDisplay } from "@/components/MetadataDisplay";
 import { ObjectLocationSection } from "@/components/location/ObjectLocationSection";
 import { ObjectPlayerTranscript } from "@/components/ObjectPlayerTranscript";
 import { TimeRangeEditDialog } from "@/components/TimeRangeEditDialog";
+import { applySummaryStar, summaryStarChange } from "@/lib/summaryHistory";
 import { SummarySection } from "@/components/SummarySection";
 import { Markdown } from "@/components/Markdown";
 import {
@@ -460,25 +461,33 @@ const ObjectDetailPage = () => {
     if (Object.keys(changesToSave).length === 0) return;
 
     setIsSaving(true);
-    let currentVersion = currentObject.version;
+    let latest = currentObject;
     let successCount = 0;
 
     // Save changes sequentially with updated version after each save
-    for (const [field, value] of Object.entries(changesToSave)) {
+    for (const [field, change] of Object.entries(changesToSave)) {
       try {
+        // Regeneration can append versions while an edit is waiting to be saved.
+        const value = field === "summaries"
+          ? applySummaryStar(latest.summaries, change)
+          : change;
+        if (field === "summaries" && !value) {
+          throw new Error("The selected summary is no longer available");
+        }
         const result = await updateObjectMutation.mutateAsync({
           id: currentObject._id.toString(),
-          version: currentVersion,
+          version: latest.version,
           field,
           value,
         });
         // Update version from response for next iteration
         if (result && typeof result.version === "number") {
-          currentVersion = result.version;
+          latest = result;
         }
         successCount++;
         // Clear this field from pending
         setPendingChanges((prev) => {
+          if (prev[field] !== change) return prev;
           const { [field]: _, ...rest } = prev;
           return rest;
         });
@@ -519,25 +528,14 @@ const ObjectDetailPage = () => {
     }
   }, [object, id, autoSave, scheduleAutoSave]);
 
-  // Handle starring a summary - only one can be starred at a time
-  const handleStarSummary = useCallback((index: number) => {
-    if (!object || !object.summaries) return;
-
-    // Get current summaries, applying any pending changes
-    const currentSummaries = pendingChanges.summaries || object.summaries;
-
-    // Create new array with updated starred state
-    const newSummaries = currentSummaries.map((summary: any, i: number) => {
-      if (i === index) {
-        // Toggle the starred state for the selected summary
-        return { ...summary, starred: !summary.starred };
-      }
-      // Unstar all other summaries
-      return { ...summary, starred: false };
-    });
-
-    handleFieldUpdate("summaries", newSummaries);
-  }, [object, pendingChanges.summaries, handleFieldUpdate]);
+  // Keep the intent, never a snapshot of the entire history.
+  const displayedSummaries = pendingChanges.summaries
+    ? applySummaryStar(object?.summaries, pendingChanges.summaries) ?? object?.summaries
+    : object?.summaries;
+  const handleStarSummary = (index: number) => {
+    const selected = displayedSummaries?.[index];
+    if (selected) handleFieldUpdate("summaries", summaryStarChange(selected));
+  };
 
   // Manual save - saves immediately
   const handleManualSave = useCallback(() => {
@@ -554,7 +552,8 @@ const ObjectDetailPage = () => {
   const formObject: ObjectFormData = object
     ? {
       ...object,
-      ...pendingChanges, // Apply pending changes immediately for instant UI feedback
+      ...pendingChanges,
+      summaries: displayedSummaries,
       // Use pending relationship changes if present, otherwise use server's relationship
       relationship: pendingChanges.relationship !== undefined
         ? pendingChanges.relationship
@@ -842,9 +841,10 @@ const ObjectDetailPage = () => {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Summary - with model selector, generate button, and history navigation */}
           <SummarySection
-            object={pendingChanges.summaries
-              ? { ...object, summaries: pendingChanges.summaries }
-              : object}
+            key={`${id}-${summaryJobId ?? ""}`}
+            object={displayedSummaries === object.summaries
+              ? object
+              : { ...object, summaries: displayedSummaries }}
             summaryJobId={summaryJobId}
             onSummaryClick={setSelectedSummary}
             onStarSummary={handleStarSummary}
@@ -1253,7 +1253,7 @@ const ObjectDetailPage = () => {
 
               {selectedSummary.usage && (
                 <div>
-                  <Label className="text-sm font-medium">Token Usage</Label>
+                  <Label className="text-sm font-medium">Token Usage{selectedSummary.usage.partial ? " (partial totals)" : ""}</Label>
                   <div className="mt-2 grid grid-cols-3 gap-3 text-sm">
                     <div className="p-2 bg-muted rounded">
                       <div className="text-xs text-muted-foreground">

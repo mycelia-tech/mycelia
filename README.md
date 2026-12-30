@@ -275,6 +275,28 @@ Click the icon next to the saved title to change it.
   Promises.
 - Per-object audio player with transcript sync and segment navigation.
 - LLM summarization with model selection and cost estimation.
+- **Recording Notes · Auto** opens with one takeaway, then lists agreed tasks,
+  short topic bullets and any open questions. The shared template is tuned
+  for Qwen and targets 300–400 words for long meetings. Short voice memos
+  can stay a single sentence. Interviews keep the speaker’s ideas and examples.
+  Auto uses the speech to choose the language of the title, headings and text.
+  Written notes in another language do not override that choice. When Auto
+  detects stray words, it can ask the same model to translate just those
+  fragments with a little context.
+  Choose **Detailed** for more context or **Actions** for a checklist.
+  Click a time in the note to read
+  the corresponding transcript excerpt. Use **Settings → Prompts** to edit
+  templates or choose the default for future summaries.
+- **Copy Markdown** and **Download .md** export the displayed summary with
+  its title and links back to Mycelia. Personal notes and other versions stay
+  out of the export. Opening transcript links requires access to the server.
+- On a single clip, **Regenerate** adds a version. Add optional notes about names, the agenda
+  or what to focus on. These go to the selected model with the transcript
+  and stay with that version. Review suggested tasks before acting on them.
+- For a conversation with multiple clips, use **Export meeting** to prepare
+  a new recap across the selection. Automatic summaries skip multi-clip
+  conversations so that speech in gaps stays out of the prompt.
+  A saved note used as a text recap omits the internal transcript links.
 - Summary comparison (side-by-side, star/favorite).
 - Conversation bounds follow the selected transcript segments. Summaries use the
   speech within those bounds and quote an isolated utterance of up to three
@@ -285,7 +307,8 @@ Click the icon next to the saved title to change it.
   distinct conversations. Choose a target model and click **Rerun summaries**;
   this single action follows the full filter, independently of how many cards
   are displayed. Clear Last X to include the whole period. New versions are
-  appended; existing target-model versions and queued jobs are skipped. Keep
+  appended for single clips. Multi-clip conversations, existing target-model
+  versions and queued jobs are skipped. Keep
   the page open until queueing completes.
 - Autosave with per-field throttling and version history.
 - Full-text search, category filtering, and relationship graph.

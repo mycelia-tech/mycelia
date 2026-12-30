@@ -23,6 +23,8 @@ Deno.test("explicit latest-summary selection needs no dates and cannot expand to
   });
   const pipeline = buildSummaryRerunPipeline(input);
   const match = pipeline[0].$match as any;
+  expect(match["timeRanges.0"]).toEqual({ $exists: true });
+  expect(match["timeRanges.1"]).toEqual({ $exists: false });
   expect(match._id.$in.map((id: { toString(): string }) => id.toString()))
     .toEqual(ids.map((id) => id.split(":")[0]));
   expect(input.start).toBeUndefined();

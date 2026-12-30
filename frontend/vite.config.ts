@@ -21,6 +21,8 @@ const bsonPath = fileURLToPath(new URL("./node_modules/bson/lib/bson.mjs", impor
 const frontendLifecycleAt = new Date().toISOString();
 
 export default defineConfig({
+  // Prebundle the CommonJS dependency imported by the shared SDK.
+  optimizeDeps: { include: ["ms"] },
   define: {
     "import.meta.env.VITE_FRONTEND_LIFECYCLE_AT": JSON.stringify(
       frontendLifecycleAt,

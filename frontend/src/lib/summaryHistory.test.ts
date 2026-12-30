@@ -6,7 +6,25 @@ import {
   normalizeSummaryHistoryResult,
   normalizeSummaryTaskResult,
   summaryPreview,
+  applySummaryStar,
+  summaryStarChange,
 } from "./summaryHistory";
+
+it("applies a pending star to the latest versions without replacing their text", () => {
+  const old = { jobId: "old", date: new Date(1), text: "Draft" };
+  const next = { jobId: "new", date: new Date(2), text: "New", starred: true };
+  const change = summaryStarChange(old);
+  const updated = { ...old, text: "Edited" };
+  expect(applySummaryStar([next, updated], change)).toEqual([
+    { ...next, starred: false }, { ...updated, starred: true },
+  ]);
+  expect(applySummaryStar([next], change)).toBeUndefined();
+  const legacy = { date: new Date(1), starred: true };
+  // A pending unstar must not clear a newer selection in another tab.
+  expect(applySummaryStar([{ ...legacy, starred: false }, next], summaryStarChange(legacy)))
+    .toEqual([{ ...legacy, starred: false }, next]);
+  expect(applySummaryStar([legacy, legacy], summaryStarChange(legacy))).toBeUndefined();
+});
 
 describe("summary history aggregation", () => {
   it("previews summary prose without participant lists or markdown markers", () => {
@@ -17,6 +35,8 @@ describe("summary history aggregation", () => {
     )
       .toBe("A decision about the project.");
     expect(summaryPreview("Plain summary.")).toBe("Plain summary.");
+    expect(summaryPreview("Релиз в пятницу. [00:09](/transcript?start=123&end=456)"))
+      .toBe("Релиз в пятницу.");
   });
   it("intersects period and amount before counting unique conversations or selecting reruns", () => {
     const pipeline = buildSummaryHistoryPipeline({

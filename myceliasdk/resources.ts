@@ -36,7 +36,8 @@ export async function callResource<Input, Output>(code: string, input: Input, {
         } catch {
             // Failed to get error body, use statusText
         }
-        throw new Error(`Failed to call resource ${code}: ${errorDetails}`);
+        const error = new Error(`Failed to call resource ${code}: ${errorDetails}`);
+        throw Object.assign(error, { status: response.status });
     }
     return EJSON.parse(await response.text()) as Output;
 }

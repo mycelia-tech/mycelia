@@ -1,3 +1,4 @@
+import { Children } from "react";
 import ReactMarkdown from "react-markdown";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +24,11 @@ export function Markdown({ children, className, compact = false }: MarkdownProps
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary hover:underline"
+            className={cn(
+              "text-primary hover:underline",
+              href?.startsWith("/transcript?start=") &&
+                "mx-0.5 inline-block rounded bg-primary/10 px-1 text-xs tabular-nums no-underline",
+            )}
           >
             {children}
           </a>
@@ -57,6 +62,18 @@ export function Markdown({ children, className, compact = false }: MarkdownProps
           </blockquote>
         ),
         // Style lists
+        li: ({ children }) => {
+          const [first, ...rest] = Children.toArray(children);
+          if (typeof first !== "string" || !first.startsWith("[ ] ")) {
+            return <li>{children}</li>;
+          }
+          return (
+            <li className="list-none">
+              <span aria-label="Action item" className="mr-1.5 text-muted-foreground">☐</span>
+              {first.slice(4)}{rest}
+            </li>
+          );
+        },
         ul: ({ children }) => (
           <ul className="list-disc list-inside space-y-1">
             {children}
