@@ -210,9 +210,39 @@ export class ConfigResource implements Resource<ConfigRequest, ConfigResponse> {
       // Store only the requested sections. A different patch may have
       // committed a mode or worker setting since getResolvedConfig().
       const sections = path ? [path.split(".")[0]] : Object.keys(updates);
-      const values = Object.fromEntries(
+      const values: Record<string, unknown> = Object.fromEntries(
         Object.entries(validatedConfig).filter(([key]) => sections.includes(key)),
       );
+      // Pauses and limits change independently, even on the same worker.
+      // Use only validated leaf values from the patch, never defaults that
+      // came from the earlier read or client-provided Mongo field paths.
+      if (Object.hasOwn(values, "workers")) {
+        delete values.workers;
+        const patch: Record<string, any> = {};
+        if (path) this.setNestedValue(patch, path, updates);
+        else patch.workers = updates.workers;
+        for (const [worker, change] of Object.entries(patch.workers ?? {})) {
+          if (!worker || worker.startsWith("$") || worker.includes(".")) {
+            throw new Error("Invalid worker name");
+          }
+          const current = validatedConfig.workers[worker];
+          if (!current || !change || typeof change !== "object") continue;
+          for (const [field, value] of Object.entries(current)) {
+            if (!Object.hasOwn(change, field) || value === undefined) continue;
+            const key = "workers." + worker + "." + field;
+            if (field === "routingContext" && current.routingContext) {
+              const route = (change as Record<string, unknown>)[field];
+              if (route && typeof route === "object") {
+                for (const [name, v] of Object.entries(current.routingContext)) {
+                  if (Object.hasOwn(route, name)) values[key + "." + name] = v;
+                }
+              }
+            } else {
+              values[key] = value;
+            }
+          }
+        }
+      }
       const modeChanged = Object.hasOwn(values, "diarizationMode");
       
       const mongoResource = defaultResourceManager.getResource("mongo", auth);

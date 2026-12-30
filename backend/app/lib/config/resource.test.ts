@@ -117,6 +117,8 @@ Deno.test(
     await config({ action: "patch", updates: { diarizationMode: "eco" } });
     const before = await config({ action: "get" }) as ServerConfig;
     await config({ action: "patch", updates: { diarizationMode: "turbo" } });
+    // Both concurrent requests read the configuration before the pause.
+    before.workers.diarization.paused = false;
 
     // Simulate a concurrent patch which read Eco just before Turbo committed.
     const pending = new ConfigResource();
@@ -125,16 +127,36 @@ Deno.test(
       "getResolvedConfig",
       () => Promise.resolve(structuredClone(before)),
     );
+    await config({ action: "patch", path: "workers.diarization", updates: {
+      paused: true,
+      routingContext: { sourceId: "selected" },
+    } });
+    await pending.use({ action: "patch", path: "workers.transcription", updates: {
+      concurrency: 3,
+    } }, admin);
+    expect(await config({ action: "get" })).toMatchObject({
+      workers: { diarization: { paused: true }, transcription: { concurrency: 3 } },
+    });
     await pending.use({ action: "patch", path: "features", updates: {
       enable_speaker_identification: true,
     } }, admin);
     await pending.use({ action: "patch", updates: {
-      workers: { diarization: { paused: true, concurrency: 2 } },
+      workers: { diarization: { concurrency: 2 } },
+    } }, admin);
+    await pending.use({ action: "patch", path: "workers.diarization.routingContext", updates: {
+      providerProfileId: "custom",
     } }, admin);
     expect(await config({ action: "get" })).toMatchObject({
       diarizationMode: "turbo",
       features: { enable_speaker_identification: true },
-      workers: { diarization: { concurrency: 2 } },
+      workers: {
+        diarization: {
+          concurrency: 2,
+          paused: true,
+          routingContext: { sourceId: "selected", providerProfileId: "custom" },
+        },
+        transcription: { concurrency: 3 },
+      },
     });
   }),
 );
