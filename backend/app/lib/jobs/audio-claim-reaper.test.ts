@@ -12,7 +12,16 @@ Deno.test("releases only stale claimed audio chunks", async () => {
     return Promise.resolve({ modifiedCount: 7 });
   };
 
-  const released = await releaseStaleAudioChunkClaims(mongo, now);
+  const refills: string[] = [];
+  const requestRefill = (why: string) => refills.push(why);
+  const released = await releaseStaleAudioChunkClaims(mongo, requestRefill, now);
+  expect(refills).toEqual(["stale audio claims released"]);
+  await releaseStaleAudioChunkClaims(
+    () => Promise.resolve({ modifiedCount: 0 }),
+    requestRefill,
+    now,
+  );
+  expect(refills).toHaveLength(1);
 
   expect(released).toBe(7);
   expect(requests).toEqual([{

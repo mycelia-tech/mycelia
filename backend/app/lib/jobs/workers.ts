@@ -84,6 +84,7 @@ async function flushDiarizatorPoolRefill(): Promise<void> {
       }`,
     );
     requestDiarizatorAdmissionDrain(`slot_release.retry:${reason}`);
+    triggerManager.scheduleRecheck("diarization", 5_000, "busy refill");
   } finally {
     diarizatorRefillRunning = false;
     if (pendingDiarizatorRefillReasons.size > 0) {
@@ -173,6 +174,7 @@ export async function startWorkers() {
           },
           $inc: { attempts: 1 },
           $unset: {
+            delayedRecovery: "",
             finishedAt: "",
             failedReason: "",
             result: "",
@@ -317,6 +319,13 @@ export async function startWorkers() {
         failedReason: failedReason,
       });
     });
+
+    if (jobType === "diarization") {
+      events.on(
+        "delayed",
+        () => requestDiarizatorPoolRefill("queue.delayed:diarization"),
+      );
+    }
 
     events.on("removed", async ({ jobId, prev }) => {
       if (!isDiarizatorRoutedJobType(jobType)) return;

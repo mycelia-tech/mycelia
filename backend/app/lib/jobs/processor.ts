@@ -17,7 +17,11 @@ import {
   releaseRecording,
   reserveRecording,
 } from "./diarization-dispatch.ts";
-import { deferActiveJob } from "./job-delay.ts";
+import { deferActiveJob, type MongoOperation } from "./job-delay.ts";
+import {
+  ensureManualDiarizatorSlot,
+  releaseManualDiarizatorSlot,
+} from "./queue.ts";
 import { deferInProgressMediaEventJob } from "./media-event-in-progress-delay.ts";
 import {
   jobProcessLimit,
@@ -69,6 +73,21 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
   );
 }
 
+async function deferManualDiarization(
+  job: Job<JobData>,
+  mongo: MongoOperation,
+  signal: AbortSignal,
+  reason: string,
+): Promise<never> {
+  signal.throwIfAborted();
+  await releaseManualDiarizatorSlot(job);
+  return await deferActiveJob(job, mongo, {
+    reason,
+    recordedAt: new Date(),
+    retryAt: new Date(Date.now() + 15_000),
+  });
+}
+
 async function executeJob(
   job: Job<JobData>,
   signal: AbortSignal,
@@ -88,7 +107,22 @@ async function executeJob(
   // Re-check at execution time because a provider may have gone down after the
   // job entered the queue. This prevents expensive worker startup and a doomed
   // external API call. The source sequence/chunk/object remains retryable.
-  await assertJobServicesHealthy(jobType);
+  const manualRange = cancellationRecord?.trigger?.type === "manual" &&
+    isArchiveDiarization(job.data);
+  if (manualRange) {
+    // A manual range has no Python campaign to recover it before dispatch.
+    // Keep the original job even if its route went offline during the wait.
+    if (!await ensureManualDiarizatorSlot(job)) {
+      return await deferManualDiarization(
+        job,
+        cancellationMongo,
+        signal,
+        "diarization_provider_unavailable",
+      );
+    }
+  } else {
+    await assertJobServicesHealthy(jobType);
+  }
 
   // Apply default overrides from workers collection (fallback for legacy jobs)
   // NOTE: Worker defaults are now primarily applied at enqueue time in queue.ts
@@ -120,15 +154,15 @@ async function executeJob(
     // A bounded manual request is not yet a campaign. Completing it here
     // would discard its range even if another route just occupied the limit.
     if (
-      cancellationRecord?.trigger?.type === "manual" &&
+      manualRange &&
       await hasUnresolvedRecording(cancellationMongo, mergedJobData)
     ) {
-      signal.throwIfAborted();
-      return await deferActiveJob(job, cancellationMongo, {
-        reason: "diarization_recording_busy",
-        recordedAt: new Date(),
-        retryAt: new Date(Date.now() + 15_000),
-      });
+      return await deferManualDiarization(
+        job,
+        cancellationMongo,
+        signal,
+        "diarization_recording_busy",
+      );
     }
     return {
       success: true,

@@ -14,6 +14,7 @@ import { getRedisConnectedForMs } from "@/lib/redis.ts";
 import { isJobRunningLocally, jobExecutionElapsedMs } from "./processor.ts";
 import { canTrustMissingQueueRecords } from "./orphan-reaper.ts";
 import { cancelExpiredJobIfUnlocked } from "./timeout-reaper.ts";
+import { requestDiarizatorPoolRefill } from "./workers.ts";
 import { releaseStaleAudioChunkClaims } from "./audio-claim-reaper.ts";
 import { releaseCompletedSummarizationClaims } from "./summarization-claim-reaper.ts";
 import {
@@ -128,7 +129,10 @@ export class MaintenanceManager {
   private async releaseStaleAudioClaims() {
     const auth = await getServerAuth();
     const mongo = await getMongoResource(auth);
-    const released = await releaseStaleAudioChunkClaims(mongo);
+    const released = await releaseStaleAudioChunkClaims(
+      mongo,
+      requestDiarizatorPoolRefill,
+    );
     if (released > 0) {
       console.warn(
         `[SELF-HEAL] Released ${released} stale audio chunk claim(s).`,

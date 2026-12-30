@@ -14,7 +14,11 @@ import type {
   JobRoutingContext,
 } from "./types.ts";
 export type { EnqueueJobOptions };
-import { WORKER_LOCK_DURATION_MS } from "./job-process-pool.ts";
+import {
+  verifyWaitingJobLock,
+  WORKER_LOCK_DURATION_MS,
+} from "./job-process-pool.ts";
+import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
 import type { ServerConfig } from "@myceliasdk/config.ts";
 import {
   archiveLimit,
@@ -134,6 +138,21 @@ export function getQueueEvents(type: string): QueueEvents {
   return events;
 }
 
+// Only the BullMQ copy carries this flag. A delayed manual range keeps its
+// route and priority, but does not own capacity until readmitted under the
+// same pool lock as all other producers (including enrollment).
+function holdsDiarizatorSlot(job: Job<JobData>): boolean {
+  return job.data._diarizatorSlotReleased !== true;
+}
+
+export async function releaseManualDiarizatorSlot(job: Job<JobData>) {
+  if (
+    !job.data.routingContext?.providerProfileId || !holdsDiarizatorSlot(job)
+  ) return;
+  await verifyWaitingJobLock(job);
+  await job.updateData({ ...job.data, _diarizatorSlotReleased: true });
+}
+
 export async function getDiarizatorProviderLoad(): Promise<
   Record<string, number>
 > {
@@ -149,6 +168,7 @@ export async function getDiarizatorProviderLoad(): Promise<
   );
   const load: Record<string, number> = {};
   for (const job of reservedByQueue.flat()) {
+    if (!holdsDiarizatorSlot(job)) continue;
     const profileId = job.data.routingContext?.providerProfileId;
     if (profileId) load[profileId] = (load[profileId] ?? 0) + 1;
   }
@@ -163,7 +183,7 @@ export async function getReservedDiarizatorQueueJobCount(
     0,
     -1,
     true,
-  )).length;
+  )).filter(holdsDiarizatorSlot).length;
 }
 
 export type DiarizatorRouteReservationDependencies = {
@@ -262,6 +282,53 @@ export async function reserveDiarizatorRouteAndCommit<T>(input: {
     if (error instanceof ExecutionError) {
       throw new Error(DIARIZATOR_ROUTE_ENQUEUE_LOCK_ERROR, { cause: error });
     }
+    throw error;
+  }
+}
+
+/** Recheck the pinned route, even if a different provider is healthy. */
+export async function ensureManualDiarizatorSlot(
+  job: Job<JobData>,
+): Promise<boolean> {
+  const service = (await getExternalServicesHealth()).find((entry) =>
+    entry.id === "diarizator"
+  );
+  if (service?.status !== "healthy") return false;
+  const pin = job.data.routingContext?.providerProfileId;
+  // Pre-routing jobs have no provider snapshot or individual reservation.
+  if (!pin) return true;
+  const health = service.routes?.find((r) => r.providerProfileId === pin);
+  if (health?.status !== "healthy") return false;
+  if (holdsDiarizatorSlot(job)) return true;
+
+  const routes = applyDiarizatorHealthConstraints(
+    resolveDiarizatorRoutes(await getServerConfig()),
+    service.routes,
+  );
+  try {
+    return await reserveDiarizatorRouteAndCommit({
+      routes,
+      healthyIds: new Set([pin]),
+      requestedProviderId: pin,
+      commit: async (selected, _load, signal) => {
+        if (selected.baseUrl !== job.data.diarizationServerUrl) {
+          throw new Error("Saved diarizator address changed; restart the job");
+        }
+        const data = { ...job.data };
+        delete data._diarizatorSlotReleased;
+        await verifyWaitingJobLock(job);
+        const aborted = getReservationAbortError(signal);
+        if (aborted) throw aborted;
+        await job.updateData(data);
+        return true;
+      },
+    });
+  } catch (error) {
+    if (
+      isDiarizatorSlotUnavailable(error) ||
+      (error instanceof Error &&
+        error.message === DIARIZATOR_ROUTE_ENQUEUE_LOCK_ERROR)
+    ) return false;
     throw error;
   }
 }

@@ -3,7 +3,14 @@ import { ObjectId } from "bson";
 import { DelayedError, Worker } from "bullmq";
 import { stub } from "@std/testing/mock";
 import { redis } from "@/lib/redis.ts";
-import { enqueueJob, getQueue } from "@/lib/jobs/queue.ts";
+import {
+  enqueueJob,
+  ensureManualDiarizatorSlot,
+  getDiarizatorProviderLoad,
+  getQueue,
+  getReservedDiarizatorQueueJobCount,
+} from "@/lib/jobs/queue.ts";
+import { releaseStaleAudioChunkClaims } from "@/lib/jobs/audio-claim-reaper.ts";
 import { processJob } from "@/lib/jobs/processor.ts";
 import { triggerManager } from "@/lib/jobs/trigger-manager.ts";
 import { invalidateExternalServicesHealthCache } from "@/lib/jobs/service-health.ts";
@@ -274,7 +281,29 @@ Deno.test(
   }),
 );
 
-async function setupEco(db: Db) {
+Deno.test(
+  "clearing a stale Python claim requests a refill after the recording lease expires",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }: { db: Db }) => {
+    await createIndexes(db);
+    const mongo = getMongoResource(admin);
+    const original = new ObjectId();
+    await db.collection("audio_chunks").insertOne({
+      ...chunk(original, 0),
+      processing_by: "dead-worker",
+      claimed_at: new Date(0),
+    });
+    expect(await reserveRecording(mongo, archive, "a", "queued", 1)).toBeNull();
+    const events: string[] = [];
+    const refill = (reason: string) => events.push(reason);
+    expect(await releaseStaleAudioChunkClaims(mongo, refill)).toBe(1);
+    expect(await releaseStaleAudioChunkClaims(mongo, refill)).toBe(0);
+    expect(events).toEqual(["stale audio claims released"]);
+    const lease = await reserveRecording(mongo, archive, "b", "queued", 1);
+    expect(lease?.originalId.equals(original)).toBe(true);
+  }),
+);
+
+async function setupEco(db: Db, providerConcurrency = 2) {
   await createIndexes(db);
   await db.collection("configs").insertOne({
     _id: new ObjectId("0".repeat(24)),
@@ -289,7 +318,7 @@ async function setupEco(db: Db) {
         enabled: true,
         readinessMode: "strict",
         priority: 1,
-        concurrency: 2,
+        concurrency: providerConcurrency,
       }],
     },
   });
@@ -333,17 +362,23 @@ Deno.test(
   withFixtures(
     ["Admin", "Mongo", "JobQueue", "MockFetch"],
     async (admin, { db }, _, mock) => {
-      await setupEco(db);
-      mock.addMock(/.*/, () =>
-        Response.json({
-          ready: true,
-          status: "ok",
-          modelsLoaded: true,
-          modelVersion: "lab",
-          embeddingSpaceId: "space",
-          modelId: "fixture",
-          data: [{ id: "mock" }],
-        }));
+      await setupEco(db, 1);
+      let offline = false;
+      mock.addMock(
+        /.*/,
+        () =>
+          offline
+            ? Response.json({ ready: false }, { status: 503 })
+            : Response.json({
+              ready: true,
+              status: "ok",
+              modelsLoaded: true,
+              modelVersion: "lab",
+              embeddingSpaceId: "space",
+              modelId: "fixture",
+              data: [{ id: "mock" }],
+            }),
+      );
       const mongo = getMongoResource(admin);
       const queue = getQueue("diarization");
       const jobId = String(new ObjectId());
@@ -392,7 +427,50 @@ Deno.test(
           trigger: { type: "manual" },
           delayedRecovery: { reason: "diarization_recording_busy" },
         });
+        expect(await getDiarizatorProviderLoad()).toEqual({});
+        expect(await getReservedDiarizatorQueueJobCount("diarization")).toBe(0);
         await releaseRecording(mongo, lease);
+
+        // With one attempt configured, an execution-time health error must
+        // defer the original job again, not lose the manual range to failed.
+        offline = true;
+        invalidateExternalServicesHealthCache();
+        await active.promote();
+        active = await worker.getNextJob(token, { block: false });
+        if (!active) throw new Error("Missing retry during outage");
+        await db.collection("jobs").updateOne(filter, {
+          $set: { state: "active", startedAt: new Date() },
+        });
+        await expect(processJob(active)).rejects.toBeInstanceOf(DelayedError);
+        expect(await active.getState()).toBe("delayed");
+        expect(await db.collection("jobs").findOne(filter)).toMatchObject({
+          state: "waiting",
+          trigger: { type: "manual" },
+          delayedRecovery: { reason: "diarization_provider_unavailable" },
+        });
+        expect(await getDiarizatorProviderLoad()).toEqual({});
+
+        // A different ready request can use the only provider while we wait.
+        offline = false;
+        invalidateExternalServicesHealthCache();
+        const other = await enqueueJob(
+          { type: "diarization", mode: "missing", end: a.start.toISOString() },
+          { priority: 9, trigger: { type: "manual" } },
+          admin,
+        );
+        expect(await getDiarizatorProviderLoad()).toEqual({ fixture: 1 });
+        expect(await getReservedDiarizatorQueueJobCount("diarization")).toBe(1);
+        await active.promote();
+        active = await worker.getNextJob(token, { block: false });
+        if (!active) throw new Error("Missing retry during contention");
+        expect(active.id).toBe(jobId);
+        await db.collection("jobs").updateOne(filter, {
+          $set: { state: "active", startedAt: new Date() },
+        });
+        await expect(processJob(active)).rejects.toBeInstanceOf(DelayedError);
+        expect(await getDiarizatorProviderLoad()).toEqual({ fixture: 1 });
+        expect(await queue.remove(other.id!)).toBe(1);
+
         await active.promote();
         active = await worker.getNextJob(token, { block: false });
         if (!active) throw new Error("Missing deferred request");
@@ -403,6 +481,10 @@ Deno.test(
           end,
           routingContext: { providerProfileId: "fixture" },
         });
+        expect(await ensureManualDiarizatorSlot(active)).toBe(true);
+        expect(await getDiarizatorProviderLoad()).toEqual({ fixture: 1 });
+        expect(await getReservedDiarizatorQueueJobCount("diarization")).toBe(1);
+        expect(active.data._diarizatorSlotReleased).toBeUndefined();
         const resumed = await reserveRecording(
           mongo,
           active.data,

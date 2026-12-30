@@ -7,6 +7,7 @@ type MongoResource = (input: any) => Promise<any>;
 
 export async function releaseStaleAudioChunkClaims(
   mongo: MongoResource,
+  requestRefill: (reason: string) => void,
   now = new Date(),
 ): Promise<number> {
   const result = await mongo({
@@ -23,5 +24,9 @@ export async function releaseStaleAudioChunkClaims(
       $unset: { claimed_at: "" },
     },
   });
-  return result.modifiedCount ?? 0;
+  const released = result.modifiedCount ?? 0;
+  // A dead Python process can leave chunks claimed beyond the recording
+  // lease. The lease timer may have already fired with no available work.
+  if (released > 0) requestRefill("stale audio claims released");
+  return released;
 }
