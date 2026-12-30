@@ -1427,8 +1427,9 @@ forced rebuild, an invalid seed or the first append 24 hours after the last
 full scan. The MongoDB change stream invalidates an affected prefix when
 an active embedding arrives behind the cursor. At startup the worker
 checks the indexed row count through the saved cursor, including unfinished
-builds. It rechecks a resumed build before publication and a ready index
-daily. Counts stop after the first extra row or 15 seconds.
+builds. It checks a ready index daily. Before publication it verifies
+resumed builds and the first append to an index inherited from another
+backend process, including a job already waiting when the backend restarts. Counts stop after the first extra row or 15 seconds.
 Equal-count replacements made offline require
 a forced rebuild for immediate visibility. If a forced build reaches
 `blocked`, resume it explicitly or

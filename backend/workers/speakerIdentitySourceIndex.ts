@@ -24,6 +24,9 @@ import {
 
 export const name = "speakerIdentitySourceIndex";
 
+// Unit tests and direct invocations run in-process without a launcher.
+const hostSession = Deno.env.get("MYCELIA_JOB_HOST_SESSION") || crypto.randomUUID();
+
 export const schema = z.object({
   type: z.literal(name),
   batchSize: z.number().int().min(100).max(25_000).default(10_000),
@@ -265,7 +268,13 @@ async function publishBuild(
   if (!Number.isSafeInteger(scanned) || scanned < 0) {
     throw new Error("Invalid speaker index checkpoint count");
   }
-  if (build.resumed && build.cursor) {
+  // A waiting job with no checkpoint can also start before preflight.
+  // The first append from a new backend must validate its inherited seed,
+  // even when the whole suffix fits in a single batch. Later appends on
+  // that host can rely on the live change stream again.
+  const inheritedSeed = build.prefixScanned > 0 &&
+    state.publishedHostSession !== hostSession;
+  if ((build.resumed || inheritedSeed) && build.cursor) {
     const { query, options } = prefixCount(new ObjectId(build.cursor), scanned);
     if (await db.collection("diarizations").countDocuments(query, options) !== scanned) {
       await stateCollection.updateOne({
@@ -359,6 +368,7 @@ async function publishBuild(
       $set: {
         status: "ready",
         publishedBuildId: buildId,
+        publishedHostSession: hostSession,
         publishedRevision: nextRevision,
         publishedMembershipRevision: Number(state.membershipRevision ?? 0),
         publishedSourceSegments,

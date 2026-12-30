@@ -31,6 +31,9 @@ import {
   withJobChild,
 } from "./job-process-pool.ts";
 
+// Stable across subprocesses, fresh after a backend restart. A queued
+// job may start before the trigger manager performs its startup checks.
+const jobHostSession = crypto.randomUUID();
 const processPool = new JobProcessPool(
   jobProcessLimit(Deno.env.get("JOB_PROCESS_LIMIT"), Deno.env.get("APP_MODE")),
 );
@@ -246,6 +249,7 @@ async function launchJob(
     MYCELIA_URL: backendUrl,
     MYCELIA_WORKER_PATH: capability.path.href,
     MYCELIA_JOB_ID: job.id || "",
+    MYCELIA_JOB_HOST_SESSION: jobHostSession,
     TMPDIR: tmpDir,
   };
 

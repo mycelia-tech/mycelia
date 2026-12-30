@@ -317,6 +317,7 @@ Deno.test(
     const snapshot = () => states.findOne({ _id: "active" });
     const late = row();
     const later = row();
+    const beforeDispatch = row();
     await segments.insertMany(Array.from({ length: 101 }, row));
     // The real resource must not strip a count bound during validation.
     expect(await mongo({
@@ -350,6 +351,30 @@ Deno.test(
     expect((await run()).hasMore).toBe(true);
     expect((await run()).hasMore).toBe(true);
     expect((await run()).hasMore).toBe(false);
-    expect((await snapshot()).publishedSourceSegments).toBe(204);
+    const ready = await snapshot();
+    expect(ready.publishedSourceSegments).toBe(204);
+
+    // The next append was queued in the old process. The new process
+    // skips startup preflight because that waiting job occupies its slot.
+    await segments.insertOne(row());
+    expect(await sourceIndex.hasPendingWork!({ mongo, reason: "insert" })).toBe(1);
+    await states.updateOne({ _id: "active" }, {
+      $set: { publishedHostSession: "previous-backend", queuedJobId: "waiting" },
+    });
+    expect((await snapshot()).activeBuild).toBeUndefined();
+    await segments.insertOne(beforeDispatch);
+    expect((await run()).hasMore).toBe(true);
+    expect((await snapshot()).publishedRevision).toBe(ready.publishedRevision);
+    expect((await snapshot()).fullScanRequired).toBe(true);
+    expect((await run()).hasMore).toBe(true);
+    expect((await run()).hasMore).toBe(true);
+    expect((await run()).hasMore).toBe(false);
+    const recovered = await snapshot();
+    expect(recovered.publishedHostSession).toBe(ready.publishedHostSession);
+    expect(recovered.publishedSourceSegments).toBe(206);
+    await segments.insertOne(row());
+    expect(await sourceIndex.hasPendingWork!({ mongo, reason: "insert" })).toBe(1);
+    expect((await run()).totalProcessed).toBe(1);
+    expect((await snapshot()).publishedSourceSegments).toBe(207);
   }),
 );
