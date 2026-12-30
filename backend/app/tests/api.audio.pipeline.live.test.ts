@@ -1,5 +1,7 @@
 import { expect } from "@std/expect";
 import { ObjectId } from "bson";
+import { Worker } from "bullmq";
+import { redis } from "@/lib/redis.ts";
 import { getQueue } from "@/lib/jobs/queue.ts";
 import { invalidateExternalServicesHealthCache } from "@/lib/jobs/service-health.ts";
 import {
@@ -228,8 +230,62 @@ Deno.test(
           limit: 1,
           reason: "waiting_retry",
         });
-      } finally {
+
+        // Another backend instance can hold the active job in its local FIFO.
         await job.remove();
+        const other = new Worker(queue.name, null, {
+          connection: redis,
+          autorun: false,
+        });
+        const token = crypto.randomUUID();
+        const remote = await queue.add("diarization", { type: "diarization" }, {
+          jobId: String(new ObjectId()),
+        });
+        const running = await other.getNextJob(token, { block: false });
+        try {
+          if (!running) throw new Error("Expected active remote job");
+          const status = async () => (await (await callExpressHandler(
+            apiAudioPipelineLiveHandler,
+            "http://localhost:3000/api/audio/pipeline/live",
+            { headers },
+          )).json()).scheduler;
+          await running.updateProgress({ stage: "waiting_for_process" });
+          expect(await status()).toMatchObject({
+            running: 0,
+            reason: "local_capacity",
+          });
+          await running.updateProgress({ stage: "dispatching" });
+          expect((await status()).reason).toBe("checking");
+        } finally {
+          await running?.moveToCompleted({}, token, false);
+          await other.close(true);
+          await queue.remove(remote.id!);
+        }
+
+        // A pinned request can wait only in Mongo while some other route
+        // is healthy and BullMQ is empty. It is neither stale nor idle.
+        await db.collection("jobs").insertOne({
+          type: "diarization",
+          state: "waiting",
+          queueAdmission: {
+            state: "waiting_for_diarizator_slot",
+            requestedProviderId: "offline",
+          },
+        });
+        const admission = await callExpressHandler(
+          apiAudioPipelineLiveHandler,
+          "http://localhost:3000/api/audio/pipeline/live",
+          { headers },
+        );
+        const waiting = await admission.json();
+        expect(waiting.jobs.stalePersistedJobs).toBe(0);
+        expect(waiting.scheduler).toMatchObject({
+          running: 0,
+          limit: 1,
+          reason: "waiting_route",
+        });
+      } finally {
+        if (await queue.getJob(job.id!)) await job.remove();
         invalidateExternalServicesHealthCache();
       }
     },

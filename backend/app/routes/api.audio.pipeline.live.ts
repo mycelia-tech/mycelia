@@ -7,6 +7,7 @@ import { getExternalServicesHealth } from "@/lib/jobs/service-health.ts";
 import { getWorkerRuntimeStatus } from "@/lib/jobs/workers.ts";
 import { isWaitingForProcess } from "@/lib/jobs/processor.ts";
 import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
+import { DIARIZATOR_WAITING_FOR_SLOT } from "@/lib/jobs/diarizator-admission.ts";
 import { getSchedulerStatus } from "@/lib/jobs/diarization-scheduler.ts";
 import {
   DIARIZATION_RATE_WINDOW_SECONDS,
@@ -173,6 +174,19 @@ export async function apiAudioPipelineLiveHandler(
           maxTimeMS: 1_000,
         },
       }) as Promise<Array<{ jobId: string; owner: string }>>,
+      // Before BullMQ admission a pinned request may still be waiting
+      // even when a different provider is free. Use the admission index.
+      mongo({
+        action: "findOne",
+        collection: "jobs",
+        query: {
+          "queueAdmission.state": DIARIZATOR_WAITING_FOR_SLOT,
+          state: "waiting",
+          type: "diarization",
+          dismissedAt: { $exists: false },
+        },
+        options: { projection: { _id: 1 }, maxTimeMS: 1_000 },
+      }),
     ] as const,
   ).catch(() => {
     warnings.push("Diarization scheduler status unavailable");
@@ -284,6 +298,7 @@ export async function apiAudioPipelineLiveHandler(
     query: {
       type: "diarization",
       state: { $in: ["active", "waiting", "delayed"] },
+      "queueAdmission.state": { $ne: DIARIZATOR_WAITING_FOR_SLOT },
       dismissedAt: { $exists: false },
     },
     options: {
@@ -327,6 +342,7 @@ export async function apiAudioPipelineLiveHandler(
           job.state === "active" && job.id ? [job.id] : []
         )
         : null,
+      awaitingRoute: Boolean(schedulerData[4]),
       providerBusy: capacity.routes.length > 0 && !capacity.routes.some(
         (route) =>
           route.enabled && route.status === "healthy" && route.id &&
@@ -337,7 +353,10 @@ export async function apiAudioPipelineLiveHandler(
       healthySlots: capacity.healthySlots,
       nextRetryAt: campaign?.nextRetryAt,
       checkedAt,
-      isWaitingForProcess,
+      isWaitingForProcess: (id) =>
+        isWaitingForProcess(id) || queue.jobs.some((job) =>
+          job.id === id && progressRecord(job.progress)?.stage === "waiting_for_process"
+        ),
     }),
     campaign: campaignWithLiveRate,
     jobs: {

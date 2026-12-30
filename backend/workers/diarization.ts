@@ -101,6 +101,20 @@ async function findOpenHistoricalCampaigns(
   return campaigns ?? [];
 }
 
+async function findReadyCampaign(
+  mongo: MongoResource,
+  campaigns: Record<string, any>[],
+  known = new Map<string, boolean>(),
+) {
+  for (const candidate of campaigns) {
+    const ready = known.get(candidate.campaignId) ?? await findPendingChunk(
+      mongo,
+      campaignChunkQuery(candidate, { readyOnly: true }),
+    );
+    if (ready) return candidate;
+  }
+}
+
 async function completeExhaustedCampaign(
   mongo: MongoResource,
   campaign: Record<string, any>,
@@ -192,7 +206,7 @@ export default new NetworkJobCapability({
     // Otherwise an unavailable diarizator prevents the database-only cleanup,
     // and the watchdog keeps trying the same already-covered range forever.
     const campaigns = await findOpenHistoricalCampaigns(mongo);
-    const states = new Map<string, { ready: boolean; unresolved: boolean }>();
+    const readyById = new Map<string, boolean>();
     const completed = new Set<string>();
 
     // Reconcile every bounded fixed-range campaign, not only the newest one.
@@ -208,43 +222,29 @@ export default new NetworkJobCapability({
         mongo,
         campaignChunkQuery(candidate, { readyOnly: false }),
       );
-      states.set(candidate.campaignId, { ready, unresolved });
+      readyById.set(candidate.campaignId, ready);
       if (!unresolved) {
         await completeExhaustedCampaign(mongo, candidate);
         completed.add(candidate.campaignId);
       }
     }
 
-    const campaign = campaigns.find((candidate) =>
-      !completed.has(candidate.campaignId)
-    );
-    if (campaign) {
-      const state = states.get(campaign.campaignId) ?? {
-        ready: await findPendingChunk(
-          mongo,
-          campaignChunkQuery(campaign, { readyOnly: true }),
-        ),
-        unresolved: false,
-      };
-      if (state.ready) {
-        // This is an existence check, not a backlog estimate. Returning true
-        // lets the trigger manager fill every free provider slot immediately.
-        return true;
+    const open = campaigns.filter((c) => !completed.has(c.campaignId));
+    if (await findReadyCampaign(mongo, open, readyById)) return true;
+    // A newer waiting campaign must not hide a ready independent one.
+    // Reconcile unbounded campaigns too, but leave pending retries open.
+    let waiting = false;
+    for (const candidate of open) {
+      if (
+        readyById.has(candidate.campaignId) ||
+        await findPendingChunk(mongo, campaignChunkQuery(candidate, { readyOnly: false }))
+      ) {
+        waiting = true;
+      } else {
+        await completeExhaustedCampaign(mongo, candidate);
       }
-
-      // A claimed chunk or a retry whose delay has not elapsed is unresolved,
-      // not completed. Wait for claim recovery/retry eligibility without
-      // creating empty jobs every five minutes.
-      const unresolved = state.unresolved || await findPendingChunk(
-        mongo,
-        campaignChunkQuery(campaign, { readyOnly: false }),
-      );
-      if (unresolved) {
-        return false;
-      }
-
-      await completeExhaustedCampaign(mongo, campaign);
     }
+    if (waiting) return false;
 
     // Trigger checks only need existence. Counting the entire historical
     // backlog every 300 seconds delayed both startup and batch continuation.
@@ -256,7 +256,10 @@ export default new NetworkJobCapability({
     );
   },
   getTriggerJobData: async (_payload, _reason, { mongo }) => {
-    const campaign = (await findOpenHistoricalCampaigns(mongo))[0];
+    const open = await findOpenHistoricalCampaigns(mongo);
+    const campaign = open.length > 1
+      ? await findReadyCampaign(mongo, open) ?? open[0]
+      : open[0];
     if (campaign) {
       return {
         type: "diarization",

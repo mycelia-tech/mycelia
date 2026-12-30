@@ -2,7 +2,7 @@ import { ObjectId } from "bson";
 import { ExecutionError } from "redlock";
 import { redlock } from "@/lib/redis.ts";
 import type { getMongoResource } from "@/lib/mongo/core.server.ts";
-import type { JobData } from "./types.ts";
+import type { JobData, JobResult } from "./types.ts";
 import { jobProcessLimit } from "./job-process-pool.ts";
 import { normalizeWorkerConcurrency } from "./worker-concurrency.ts";
 
@@ -87,6 +87,18 @@ export async function hasUnresolvedRecording(mongo: Mongo, data: JobData) {
       },
     }),
   );
+}
+
+// An expired token is reported as a successful, empty batch. Before the
+// first campaign exists it is the manual job that owns the requested range.
+export async function needsManualHandoffRetry(
+  mongo: Mongo,
+  data: JobData,
+  result: JobResult,
+) {
+  return result.success === true && result.processed === 0 &&
+    Number(result.recordingLeaseBusyOriginals) > 0 &&
+    await hasUnresolvedRecording(mongo, data);
 }
 
 // Match the Python cursor's lower-bound proof. The backlog index rules out

@@ -10,6 +10,7 @@ interface SchedulerInput {
   queued: number;
   delayed?: number;
   providerBusy: boolean;
+  awaitingRoute?: boolean;
   healthySlots: number | null;
   nextRetryAt?: Date;
   checkedAt: Date;
@@ -50,6 +51,7 @@ export function getSchedulerStatus(input: SchedulerInput) {
     if (running >= budget && budget < configured) return "mode_limit";
     if (activeIds.length > running) return "checking";
     if (running >= limit) return "running";
+    if (input.awaitingRoute) return "waiting_route";
     if (input.providerBusy) return "provider_busy";
     if (input.queued) return "checking";
     if (input.delayed || nextRetryAt) return "waiting_retry";

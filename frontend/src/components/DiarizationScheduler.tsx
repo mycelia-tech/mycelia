@@ -21,6 +21,7 @@ const reasons = {
   paused: "Paused",
   no_provider: "No diarization server is ready",
   provider_busy: "Waiting for a free server slot",
+  waiting_route: "Waiting for a compatible server slot",
   recordings_busy: "All eligible recordings are in progress",
   waiting_retry: "Waiting to retry",
   no_work: "No recordings ready",

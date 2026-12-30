@@ -88,6 +88,7 @@ export class JobProcessPool {
     id: string,
     type: string,
     execute: (signal: AbortSignal, waited: boolean) => Promise<T>,
+    onWait?: () => Promise<void>,
   ): Promise<T> {
     if (this.jobs.has(id)) {
       throw new Error("Job already running locally: " + id);
@@ -102,7 +103,15 @@ export class JobProcessPool {
     this.drain();
     const waited = entry.startedAt === undefined;
     try {
+      // Finish publishing the wait before the worker reports admission.
+      // A failed status write must never remove a waiter from the FIFO.
+      const notice = waited && onWait
+        ? Promise.resolve().then(onWait).catch((error) => {
+          console.warn("[workers] Failed to report process wait", error);
+        })
+        : undefined;
       await entry.ready.promise;
+      if (notice) await notice;
       entry.controller.signal.throwIfAborted();
       return await execute(entry.controller.signal, waited);
     } finally {

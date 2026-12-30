@@ -50,6 +50,30 @@ Deno.test("different queues share slots in FIFO order, including after a failed 
   expect(pool.elapsedMs("unknown", 12, 25)).toBe(13);
 });
 
+Deno.test("a queued job publishes its wait before admission, even if Redis is slow", async () => {
+  const pool = new JobProcessPool(2);
+  const gate = Promise.withResolvers<void>();
+  const published = Promise.withResolvers<void>();
+  const stages: string[] = [];
+  const report = async () => {
+    await published.promise;
+    stages.push("waiting");
+  };
+  const active = ["a", "b"].map((id) =>
+    pool.run(id, "diarization", () => gate.promise, report)
+  );
+  const queued = pool.run("c", "diarization", (_signal, waited) => {
+    if (waited) stages.push("dispatching");
+    return Promise.resolve();
+  }, report);
+  gate.resolve();
+  await Promise.all(active);
+  expect(stages).toEqual([]);
+  published.resolve();
+  await queued;
+  expect(stages).toEqual(["waiting", "dispatching"]);
+});
+
 Deno.test("a cancelled waiter never launches or consumes a slot", async () => {
   const pool = new JobProcessPool(2);
   const gate = Promise.withResolvers<void>();

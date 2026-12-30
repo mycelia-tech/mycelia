@@ -14,6 +14,7 @@ import {
   archiveLimit,
   hasUnresolvedRecording,
   isArchiveDiarization,
+  needsManualHandoffRetry,
   releaseRecording,
   reserveRecording,
 } from "./diarization-dispatch.ts";
@@ -57,6 +58,11 @@ export function cancelRunningJob(jobId: string): boolean {
 
 export async function processJob(job: Job<JobData>): Promise<JobResult> {
   if (!job.id) throw new Error("Missing job id");
+  // API requests can reach a different backend than the worker holding
+  // this job. Publish only the phase, without recording or process data.
+  const reportWait = job.data.type === "diarization"
+    ? () => job.updateProgress({ stage: "waiting_for_process" })
+    : undefined;
   return await processPool.run(
     job.id,
     job.data.type,
@@ -68,8 +74,18 @@ export async function processJob(job: Job<JobData>): Promise<JobResult> {
           "[Processor] Admitted queued " + job.data.type + " job " + job.id,
         );
       }
+      if (
+        reportWait &&
+        (waited || (job.progress as { stage?: string })?.stage === "waiting_for_process")
+      ) {
+        await job.updateProgress({ stage: "dispatching" }).catch((error) => {
+          console.warn("[workers] Failed to report process admission", error);
+        });
+        signal.throwIfAborted();
+      }
       return await executeJob(job, signal);
     },
+    reportWait,
   );
 }
 
@@ -178,7 +194,7 @@ async function executeJob(
       ...mergedJobData,
       dispatchOriginalId: lease.originalId.toHexString(),
       dispatchToken: lease.token,
-    }, cancellationMongo);
+    }, cancellationMongo, manualRange);
   } finally {
     // Python rotates the token before processing and releases its own lease.
     await releaseRecording(cancellationMongo, lease).catch((error) => {
@@ -192,6 +208,7 @@ async function launchJob(
   signal: AbortSignal,
   mergedJobData: JobData,
   cancellationMongo: ReturnType<typeof getMongoResource>,
+  manualDispatch = false,
 ): Promise<JobResult> {
   const jobType = job.data.type;
   const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
@@ -274,7 +291,14 @@ async function launchJob(
   return await withJobChild(
     cmd,
     signal,
-    (child) => processChild(job, child, mergedJobData, cancellationMongo),
+    (child) =>
+      processChild(
+        job,
+        child,
+        mergedJobData,
+        cancellationMongo,
+        manualDispatch ? signal : undefined,
+      ),
   );
 }
 
@@ -283,6 +307,7 @@ async function processChild(
   child: Deno.ChildProcess,
   mergedJobData: JobData,
   mongo: Awaited<ReturnType<typeof getMongoResource>>,
+  manualSignal?: AbortSignal,
 ): Promise<JobResult> {
   const jobType = job.data.type;
   const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
@@ -461,6 +486,19 @@ async function processChild(
         }, jobTimeoutMs);
       }),
     ]);
+    // The Python handoff can outlive its lease. The old token cannot
+    // start a campaign and is never reused on the next delivery.
+    if (
+      manualSignal &&
+      await needsManualHandoffRetry(mongo, mergedJobData, result)
+    ) {
+      return await deferManualDiarization(
+        job,
+        mongo,
+        manualSignal,
+        "diarization_handoff_expired",
+      );
+    }
     await deferInProgressMediaEventJob(job, result, mongo);
 
     // Persist completion here as well as in QueueEvents. An active BullMQ job

@@ -148,6 +148,24 @@ Deno.test("historical watchdog waits for delayed work without empty jobs", async
   expect(audioFind).toBe(2);
 });
 
+Deno.test("the selected campaign has ready speech even if a newer range is waiting", async () => {
+  const campaigns = [
+    { campaignId: "waiting", range: { start: new Date(3000), end: new Date(4000) } },
+    { campaignId: "ready", range: { start: new Date(1000), end: new Date(2000) } },
+  ];
+  const mongo = async (request: any) => {
+    if (request.collection === "diarization_campaigns") return campaigns;
+    const readyOnly = request.query.processing_by === null;
+    return !readyOnly || +request.query.start?.$gte === 1000 ? [{ _id: "chunk" }] : [];
+  };
+  expect(await diarization.hasPendingWork?.({ reason: "startup", mongo })).toBe(true);
+  const selected = await diarization.getTriggerJobData?.({}, "startup", { mongo });
+  expect(selected).toMatchObject({
+    campaignId: "ready",
+    ...campaigns[1].range,
+  });
+});
+
 Deno.test("diarization jobs are bounded and preserve the requested run", () => {
   expect(schema.parse({ type: "diarization" })).toMatchObject({
     type: "diarization",

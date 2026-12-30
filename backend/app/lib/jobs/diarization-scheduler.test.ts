@@ -24,6 +24,9 @@ Deno.test("archive modes respect the configured worker and local process caps", 
   expect(archiveLimit("auto", 6, 0)).toBe(6);
   expect(archiveLimit("turbo", 2, 4)).toBe(2);
   expect(getSchedulerStatus({ ...input, healthySlots: 1 }).limit).toBe(1);
+  // Auto preserves local process capacity. A dedicated two-slot remote
+  // service can process two independent recordings in parallel.
+  expect(Math.min(archiveLimit("auto", 3, 4), 2)).toBe(2);
   expect(isArchiveDiarization({ type: "diarization" })).toBe(true);
   expect(isArchiveDiarization({ type: "diarization", originalId: "id" })).toBe(
     false,
@@ -80,6 +83,8 @@ Deno.test("scheduler separates retries, route capacity and empty work", () => {
   expect(reason({ nextRetryAt: checkedAt })).toBe("no_work");
   expect(reason({ healthySlots: 0 })).toBe("no_provider");
   expect(reason({ providerBusy: true })).toBe("provider_busy");
+  expect(reason({ awaitingRoute: true })).toBe("waiting_route");
+  expect(reason({ awaitingRoute: true, paused: true })).toBe("paused");
   expect(reason({ leases: [{ jobId: "a", owner: "python-a" }] })).toBe(
     "recordings_busy",
   );

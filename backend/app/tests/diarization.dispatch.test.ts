@@ -20,6 +20,7 @@ import type { Db } from "mongodb";
 import type { Auth } from "@/lib/auth/core.server.ts";
 import {
   enqueueReservedRecording,
+  needsManualHandoffRetry,
   NoRecordingAvailable,
   releaseRecording,
   reserveRecording,
@@ -101,9 +102,16 @@ Deno.test(
     const id = new ObjectId().toHexString();
     await enqueueReservedRecording(mongo, archive, id, 1, async () => id);
     await leases.updateOne({ jobId: id }, { $set: { expiresAt: new Date(0) } });
+    const expired = { success: true, processed: 0, recordingLeaseBusyOriginals: 1 };
+    expect(await needsManualHandoffRetry(mongo, archive, expired)).toBe(true);
+    expect(await needsManualHandoffRetry(mongo, archive, {
+      ...expired,
+      processed: 1,
+    })).toBe(false);
     await chunks.updateOne({ original_id: first }, {
       $set: { diarized_at: new Date() },
     });
+    expect(await needsManualHandoffRetry(mongo, archive, expired)).toBe(false);
     const second = new ObjectId();
     await chunks.insertOne(chunk(second, 1));
     const dispatch = await reserveRecording(mongo, archive, id, "dispatch", 1);
