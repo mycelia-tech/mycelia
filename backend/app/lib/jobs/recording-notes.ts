@@ -72,10 +72,13 @@ export function buildRecordingInput(
 }
 
 // Parse the same CommonMark grammar used by ReactMarkdown. Definitions can
-// span lines or live inside a block quote. Edit only model-supplied transcript
-// destinations, leaving all other Markdown and its original spacing intact.
-function stripTranscriptDestinations(text: string): string {
-  if (!text.includes("[") && !text.includes("<")) return text;
+// span lines or live inside a block quote. Only parsed links own destinations.
+// Inline and fenced code, ordinary parentheses and unrelated URLs stay literal.
+function rewriteRecordingSources(text: string, resolve: (id: string) => string): string {
+  if (!text.includes("[") && !text.includes("<")) return text.trim();
+  function render(group: string) {
+    return group.split(",").map((id) => resolve(id.trim().slice(1))).filter(Boolean).join(" ");
+  }
   const root = fromMarkdown(text);
   type Node = typeof root | (typeof root.children)[number];
   const references = new Set<string>();
@@ -98,6 +101,29 @@ function stripTranscriptDestinations(text: string): string {
   collect(root);
 
   function walk(node: Node) {
+    const begin = node.position?.start.offset;
+    const finish = node.position?.end.offset;
+    if (begin != null && finish != null) {
+      const raw = text.slice(begin, finish);
+      if (node.type === "text") {
+        // Definitions immediately after prose can be plain text. Restrict
+        // this cleanup to text nodes so examples in code remain untouched.
+        const label = raw.replace(
+          /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\s>]*>?/gim,
+          "",
+        ).replace(/(?<!\\)\[(S\d+(?:[ \t]*,[ \t]*S\d+)*)\]/gi,
+          (_, group: string) => render(group));
+        if (label !== raw) edits.push({ start: begin, end: finish, label });
+        return;
+      }
+      if (node.type === "link" || node.type === "linkReference") {
+        const ids = /^\[(S\d+(?:[ \t]*,[ \t]*S\d+)*)\]/i.exec(raw);
+        if (ids) {
+          edits.push({ start: begin, end: finish, label: render(ids[1]) });
+          return;
+        }
+      }
+    }
     const remove = "url" in node
       ? isTranscript(node.url)
       : "identifier" in node && references.has(node.identifier);
@@ -105,7 +131,6 @@ function stripTranscriptDestinations(text: string): string {
       const { start, end } = node.position;
       if (start.offset != null && end.offset != null) {
         // Keep the original label, including emphasis and escaped brackets.
-        // Only source IDs retain brackets for the local citation resolver.
         if (
           (node.type === "link" || node.type === "linkReference") &&
           text[start.offset] === "[" && node.children.length
@@ -113,10 +138,9 @@ function stripTranscriptDestinations(text: string): string {
           const first = node.children[0].position?.start.offset;
           const last = node.children.at(-1)?.position?.end.offset;
           if (first != null && last != null) {
-            const isSource = /^S\d+(?:[ \t]*,[ \t]*S\d+)*$/i.test(text.slice(first, last));
-            edits.push({ start: start.offset, end: first, label: isSource ? "[" : "" });
+            edits.push({ start: start.offset, end: first, label: "" });
             node.children.forEach(walk);
-            edits.push({ start: last, end: end.offset, label: isSource ? "]" : "" });
+            edits.push({ start: last, end: end.offset, label: "" });
             return;
           }
         }
@@ -125,24 +149,18 @@ function stripTranscriptDestinations(text: string): string {
         return;
       }
     }
+    if (node.type === "link" || node.type === "linkReference") return;
     if ("children" in node) node.children.forEach(walk);
   }
   walk(root);
   for (const { start, end, label } of edits.reverse()) {
     text = text.slice(0, start) + label + text.slice(end);
   }
-  // A definition immediately after prose is parsed as plain text. Avoid
-  // leaving it as an apparent destination when pasting into other editors.
-  return text.replace(
-    /^[ \t]*\[[^\]\n]+\]:[ \t]*<?(?:https?:\/\/[^/\s]+)?\/transcript\?[^\s>]*>?/gim,
-    "",
-  );
+  return text.trim();
 }
 
 export function stripRecordingSources(text: string) {
-  return stripTranscriptDestinations(text)
-    .replace(/\[S\d+(?:[ \t]*,[ \t]*S\d+)*\](?:\([^()\n]*\))?/gi, "")
-    .trim();
+  return rewriteRecordingSources(text, () => "");
 }
 
 // The model supplies only a line number. Resolve it against the filtered speech
@@ -152,14 +170,7 @@ export function linkRecordingSources(
   speech: Speech[],
   start: Date,
 ) {
-  const cleaned = stripTranscriptDestinations(text);
-  // Some models group the IDs inside one pair of brackets.
-  const normalized = cleaned.replace(
-    /\[(S\d+(?:[ \t]*,[ \t]*S\d+)+)\](?:\([^()\n]*\))?/gi,
-    (_, group: string) =>
-      group.split(",").map((id) => "[" + id.trim() + "]").join(" "),
-  );
-  return normalized.replace(/\[S(\d+)\](?:\([^()\n]*\))?/gi, (_, id) => {
+  return rewriteRecordingSources(text, (id) => {
     const line = speech[Number(id) - 1];
     if (!line) return "";
     const seconds = Math.floor((line.start - start.getTime()) / 1000);
@@ -168,5 +179,5 @@ export function linkRecordingSources(
     return `[${label}](/transcript?start=${Math.floor(line.start)}&end=${
       Math.ceil(line.end)
     })`;
-  }).trim();
+  });
 }

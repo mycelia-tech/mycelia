@@ -269,3 +269,25 @@ Deno.test("removing an untrusted destination preserves prose, emphatic negation 
     );
   }
 });
+
+Deno.test("source IDs never consume an unlinked correction or code example", () => {
+  const time = new Date(1000);
+  const cite = "[00:00](/transcript?start=1200&end=6000)";
+  const note = "Релиз согласован [S1](решение отменено)";
+  expect(stripRecordingSources(note)).toBe(
+    "Релиз согласован (решение отменено)",
+  );
+  expect(linkRecordingSources(note, speech, time)).toBe(
+    "Релиз согласован " + cite + "(решение отменено)",
+  );
+  expect(linkRecordingSources("Yes [S1, S2](do not ship)", speech, time))
+    .toContain("(do not ship)");
+  expect(
+    linkRecordingSources("No [S1](https://example.org/a(b))", speech, time),
+  )
+    .toBe("No " + cite);
+  const code =
+    "`[S1](x)` and \\\\not-a-source \\[S2]\n\n```md\n[S1]\n[ref]: /transcript?start=0\n```";
+  expect(stripRecordingSources(code)).toBe(code);
+  expect(linkRecordingSources(code, speech, time)).toBe(code);
+});
