@@ -42,6 +42,8 @@ export interface JobCapability<T = Job<JobData>>
   hasPendingWork?: (context: {
     mongo: (input: any) => Promise<any>;
     reason: string;
+    /** Remaining local slots. Pending-work probes need at most this many jobs. */
+    freeSlots?: number;
     /** Recheck time-dependent eligibility even when interval polling is off. */
     scheduleRecheck?: (delayMs: number) => void;
   }) => Promise<boolean | number>;

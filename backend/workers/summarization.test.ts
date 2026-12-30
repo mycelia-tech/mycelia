@@ -364,7 +364,10 @@ Deno.test("hasPendingWork reports jobs worth starting, not just a boolean", asyn
   const calls: any[] = [];
   const fakeMongo = (pending: number, batchSize?: number) => (input: any) => {
     calls.push(input);
-    if (input.action === "count") return Promise.resolve(pending);
+    if (input.action === "aggregate") {
+      const limit = input.pipeline[1].$limit;
+      return Promise.resolve(pending ? [{ pending: Math.min(pending, limit) }] : []);
+    }
     if (input.action === "findOne" && input.collection === "workers") {
       return Promise.resolve(
         batchSize === undefined ? null : { defaultOverrides: { batchSize } },
@@ -373,7 +376,7 @@ Deno.test("hasPendingWork reports jobs worth starting, not just a boolean", asyn
     return Promise.resolve(null);
   };
 
-  // Empty queue: 0 jobs, and the workers collection is not even consulted.
+  // An empty aggregate returns no count row.
   calls.length = 0;
   expect(
     await capability.hasPendingWork!({
@@ -381,10 +384,22 @@ Deno.test("hasPendingWork reports jobs worth starting, not just a boolean", asyn
       reason: "test",
     }),
   ).toBe(0);
-  expect(calls.length).toBe(1);
-  // The count must use the indexed subfield predicate.
-  expect(calls[0].query["summaries.0.date"]).toEqual({ $exists: false });
-  expect(calls[0].query.isConversation).toBe(true);
+  expect(calls.length).toBe(2);
+  const match = calls[1].pipeline[0].$match;
+  expect(match["summaries.0.date"]).toEqual({ $exists: false });
+  expect(match.isConversation).toBe(true);
+
+  for (const freeSlots of [1, 2, 7]) {
+    expect(await capability.hasPendingWork!({
+      mongo: fakeMongo(100_000, 10),
+      reason: "trigger",
+      freeSlots,
+    })).toBe(freeSlots);
+    expect(calls.at(-1).pipeline.slice(1)).toEqual([
+      { $limit: freeSlots * 10 },
+      { $count: "pending" },
+    ]);
+  }
 
   // Backlog splits into ceil(pending / batchSize) jobs.
   expect(

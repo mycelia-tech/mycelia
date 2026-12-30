@@ -2,6 +2,7 @@ import type { Job } from "bullmq";
 import { z } from "zod";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
 import { getJobTimeoutMs } from "@/lib/jobs/job-timeouts.ts";
+import { MAX_WORKER_CONCURRENCY } from "@/lib/jobs/worker-concurrency.ts";
 import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import {
   AUTO_NOTES,
@@ -1511,25 +1512,58 @@ const capability: JobCapability = {
     { resource: "objects", action: "*", effect: "allow" },
   ],
   use,
-  // Idle interval ticks used to enqueue one no-op job per free concurrency
-  // slot (each costing a subprocess spawn plus a provider health probe).
-  // Mirror the batch eligibility filter and report how many jobs are actually
-  // worth starting, so TriggerManager enqueues nothing when the queue is
-  // drained and only as many jobs as the backlog fills.
-  hasPendingWork: async ({ mongo }) => {
-    const pending = await mongo({
-      action: "count",
-      collection: "objects",
-      query: buildSummarizationPendingQuery(),
-    }) as number;
-    if (!pending) return 0;
+  // A failure or a process crash can leave the only clip ineligible. Time
+  // passing creates no change event, so recover these deadlines on startup
+  // and after each failure, even when interval polling is disabled.
+  hasPendingWork: async ({ mongo, scheduleRecheck, freeSlots = MAX_WORKER_CONCURRENCY }) => {
+    if (freeSlots <= 0) return 0;
+    const now = new Date();
+    if (scheduleRecheck) {
+      const leaseMs = getJobTimeoutMs(name, {});
+      const clocks = [
+        ["_summarizationFailure.retryAfter", 0],
+        ["_summarizationClaim.startedAt", leaseMs],
+      ] as const;
+      const deadlines = await Promise.all(clocks.map(async ([field, offset]) => {
+        const next = await mongo({
+          action: "findOne",
+          collection: "objects",
+          query: {
+            [field]: { $gt: new Date(now.getTime() - offset).toISOString() },
+          },
+          // Both clocks have sparse indexes. Do not collect or sort the backlog.
+          options: { sort: { [field]: 1 }, projection: { _id: 0, [field]: 1 } },
+        });
+        const raw = field === "_summarizationFailure.retryAfter"
+          ? next?._summarizationFailure?.retryAfter
+          : next?._summarizationClaim?.startedAt;
+        return typeof raw === "string" && Number.isFinite(Date.parse(raw))
+          ? Date.parse(raw) + offset : Infinity;
+      }));
+      const due = Math.min(...deadlines);
+      if (Number.isFinite(due)) scheduleRecheck(due + 1 - Date.now());
+    }
+
     const overrides = await mongo({
       action: "findOne",
       collection: "workers",
       query: { name },
-    }) as { defaultOverrides?: { batchSize?: number } } | null;
-    const batchSize = overrides?.defaultOverrides?.batchSize ?? 25;
-    return Math.ceil(pending / Math.max(1, batchSize));
+      options: { projection: { "defaultOverrides.batchSize": 1 } },
+    });
+    const size = overrides?.defaultOverrides?.batchSize;
+    const batch = Number.isInteger(size) && size >= 1 && size <= 100 ? size : 25;
+    // Count only the matching rows needed to fill this pass. Preserve the exact
+    // eligibility predicate used by the worker without materializing objects.
+    const [result] = await mongo({
+      action: "aggregate",
+      collection: "objects",
+      pipeline: [
+        { $match: buildSummarizationPendingQuery({ now }) },
+        { $limit: batch * freeSlots },
+        { $count: "pending" },
+      ],
+    });
+    return Math.ceil((result?.pending ?? 0) / batch);
   },
   triggers: {
     retryWhenBusy: true,
@@ -1538,7 +1572,7 @@ const capability: JobCapability = {
         channel: "mycelia:mongo:objects",
         name: "conversation_missing_summary",
         // Change streams carry field names only. The indexed preflight
-        // checks eligibility and ignores internal claim/failure churn.
+        // reschedules failures while ignoring claim-only changes.
         filter: pendingWorkChangeFilter(
           "isConversation",
           "timeRanges",
@@ -1549,6 +1583,8 @@ const capability: JobCapability = {
           "summaries",
           "summaries.0",
           "summaries.0.date",
+          "_summarizationFailure",
+          "_summarizationFailure.retryAfter",
         ),
       },
     ],

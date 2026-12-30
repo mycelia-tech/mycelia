@@ -56,6 +56,8 @@ for (
       "timeRanges.1",
       "summaries",
       "summaries.0.date",
+      "_summarizationFailure",
+      "_summarizationFailure.retryAfter",
     ]],
   ] as const
 ) {
@@ -75,7 +77,7 @@ for (
     expect(matches(change("update", "updatedAt"))).toBe(false);
     expect(matches(change("update", "summaries.0.starred"))).toBe(false);
     expect(matches(change("update", "_summarizationClaim"))).toBe(false);
-    expect(matches(change("update", "_summarizationFailure"))).toBe(false);
+    expect(matches(change("update", "_summarizationFailure"))).toBe(worker === summarization);
     expect(matches({ ...change("insert"), event: "other" })).toBe(false);
     for (const field of updates) {
       expect(matches(change("update", field, "updatedAt"))).toBe(true);

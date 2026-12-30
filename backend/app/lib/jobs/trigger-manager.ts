@@ -366,6 +366,7 @@ export class TriggerManager {
         pendingWork = await implementation.hasPendingWork({
           mongo,
           reason,
+          freeSlots: maxConcurrency - activeJobs,
           scheduleRecheck: (delay) => this.scheduleRecheck(jobName, delay),
         });
         if (!pendingWork) {
