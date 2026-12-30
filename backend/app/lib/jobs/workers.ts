@@ -37,6 +37,7 @@ import {
   syncTimelineCampaign,
 } from "./timeline-campaign-recovery.ts";
 import { triggerManager } from "./trigger-manager.ts";
+import { isSttProviderFailure } from "@/lib/transcription/provider-backoff.ts";
 import { reconcileAutomaticTimelineDensity } from "./timeline-density-maintenance.ts";
 
 const workers = new Map<string, Worker>();
@@ -214,12 +215,14 @@ export async function startWorkers() {
 
     events.on("failed", async ({ jobId, failedReason }) => {
       console.error(`[${jobType}] Job ${jobId} failed globally:`, failedReason);
+      const pauseStt = jobType === "transcription" &&
+        isSttProviderFailure(failedReason ?? "");
       // A provider-shaped failure means the cached "healthy" verdict is
       // stale: drop it so the next enqueue re-probes and blocks instead of
       // starting more jobs doomed to fail the same way.
       if (
         getJobServiceDependencies(jobType).length > 0 &&
-        PROVIDER_FAILURE_PATTERN.test(failedReason ?? "")
+        (pauseStt || PROVIDER_FAILURE_PATTERN.test(failedReason ?? ""))
       ) {
         invalidateExternalServicesHealthCache();
       }
@@ -296,11 +299,7 @@ export async function startWorkers() {
         },
       });
 
-      if (
-        jobType === "transcription" &&
-        /(?:Failed to transcribe|File ASR preflight failed): HTTP (?:429|5\d\d)\b/
-          .test(failedReason ?? "")
-      ) {
+      if (pauseStt) {
         triggerManager.scheduleHealthRetry(jobType);
       }
       await publishJobUpdate(jobId, jobType, "job.failed", {

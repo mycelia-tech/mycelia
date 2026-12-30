@@ -3,6 +3,7 @@ import { stub } from "@std/testing/mock";
 import type { Auth } from "@/lib/auth/core.server.ts";
 import { isHealthBlockedEnqueueError } from "@/lib/jobs/trigger-manager.ts";
 import {
+  isSttProviderFailure,
   TranscriptionBackoff,
   transcriptionBackoff,
 } from "./provider-backoff.ts";
@@ -29,7 +30,9 @@ Deno.test("a busy route pauses other ready sequences across backends until the m
   const peer = new TranscriptionBackoff(store, () => now);
   const profile = { id: "busy" };
   const other = { id: "other" };
-  for (const status of [429, 500, 503]) {
+  for (const status of [401, 403, 404, 429, 500, 503]) {
+    expect(isSttProviderFailure("Failed to transcribe: HTTP " + status)).toBe(true);
+    expect(isSttProviderFailure("File ASR preflight failed: HTTP " + status)).toBe(true);
     const ready = ["A", "B"];
     const sent = [];
     for (const t of [0, 5000, 60000, 299999, 300000]) {
@@ -46,6 +49,8 @@ Deno.test("a busy route pauses other ready sequences across backends until the m
       expect(sent).toEqual(t < 300000 ? ["A"] : ["A", "B"]);
     }
   }
+  expect(isSttProviderFailure("Failed to transcribe: HTTP 400")).toBe(false);
+  expect(isSttProviderFailure("File download: HTTP 403")).toBe(false);
   owner.observe(profile.id, 400);
   expect(await owner.forEnqueue([profile])).toEqual([profile]);
   store.status = "reconnecting";
@@ -54,11 +59,17 @@ Deno.test("a busy route pauses other ready sequences across backends until the m
 });
 
 for (
-  const [model, status] of [["whisper", 429], ["gigaam-v4-rnnt", 503]] as const
+  const [model, status] of [
+    ["whisper", 401],
+    ["whisper", 403],
+    ["whisper", 404],
+    ["whisper", 429],
+    ["gigaam-v4-rnnt", 503],
+  ] as const
 ) {
   Deno.test(`HTTP ${status} from ${model} blocks a second enqueue even with a healthy model list`, async () => {
     const profile = {
-      id: "profile-" + model,
+      id: "profile-" + model + "-" + status,
       name: "Test",
       model,
       enabled: true,

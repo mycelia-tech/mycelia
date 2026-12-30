@@ -1,6 +1,18 @@
 import { redis } from "@/lib/redis.ts";
 
-// A healthy model list can coexist with an overloaded inference endpoint.
+// A model list can stay healthy while the inference endpoint rejects
+// credentials, is misconfigured or is overloaded. Do not pause a whole
+// profile for a bad individual audio file.
+function shouldPause(status: number) {
+  return [401, 403, 404, 429].includes(status) || (status >= 500 && status < 600);
+}
+
+export function isSttProviderFailure(reason: string) {
+  const match = /(?:Failed to transcribe|File ASR preflight failed): HTTP (\d{3})\b/
+    .exec(reason);
+  return !!match && shouldPause(Number(match[1]));
+}
+
 // Keep the prior five-minute polling interval for this profile only.
 const pauseMs = 300_000;
 const key = (id: string) => "mycelia:stt:backoff:" + id;
@@ -17,7 +29,7 @@ export class TranscriptionBackoff {
   constructor(private store: Store, private now = () => Date.now()) {}
 
   observe(id: string, status: number) {
-    if (status !== 429 && !(status >= 500 && status < 600)) return;
+    if (!shouldPause(status)) return;
     this.until.set(id, this.now() + pauseMs);
     // Mark the local route before the worker releases its claim. Replicate
     // the marker without delaying the HTTP response or its transport deadline.
