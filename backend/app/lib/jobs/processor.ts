@@ -12,10 +12,12 @@ import { isCancelledJobRecord } from "./job-state.ts";
 import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
 import {
   archiveLimit,
+  hasUnresolvedRecording,
   isArchiveDiarization,
   releaseRecording,
   reserveRecording,
 } from "./diarization-dispatch.ts";
+import { deferActiveJob } from "./job-delay.ts";
 import { deferInProgressMediaEventJob } from "./media-event-in-progress-delay.ts";
 import {
   jobProcessLimit,
@@ -77,7 +79,7 @@ async function executeJob(
     action: "findOne",
     collection: "jobs",
     query: { _id: new ObjectId(job.id) },
-    options: { projection: { state: 1 } },
+    options: { projection: { state: 1, "trigger.type": 1 } },
   });
   if (isCancelledJobRecord(cancellationRecord)) {
     throw new Error(`Job ${job.id} was cancelled before execution`);
@@ -115,6 +117,19 @@ async function executeJob(
     ),
   );
   if (!lease) {
+    // A bounded manual request is not yet a campaign. Completing it here
+    // would discard its range even if another route just occupied the limit.
+    if (
+      cancellationRecord?.trigger?.type === "manual" &&
+      await hasUnresolvedRecording(cancellationMongo, mergedJobData)
+    ) {
+      signal.throwIfAborted();
+      return await deferActiveJob(job, cancellationMongo, {
+        reason: "diarization_recording_busy",
+        recordedAt: new Date(),
+        retryAt: new Date(Date.now() + 15_000),
+      });
+    }
     return {
       success: true,
       processed: 0,

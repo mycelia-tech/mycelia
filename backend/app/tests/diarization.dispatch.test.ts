@@ -1,5 +1,14 @@
 import { expect } from "@std/expect";
 import { ObjectId } from "bson";
+import { DelayedError, Worker } from "bullmq";
+import { stub } from "@std/testing/mock";
+import { redis } from "@/lib/redis.ts";
+import { enqueueJob, getQueue } from "@/lib/jobs/queue.ts";
+import { processJob } from "@/lib/jobs/processor.ts";
+import { triggerManager } from "@/lib/jobs/trigger-manager.ts";
+import { invalidateExternalServicesHealthCache } from "@/lib/jobs/service-health.ts";
+import "@/lib/jobs/tests/fixtures.ts";
+import diarization from "#/workers/diarization.ts";
 import type { Db } from "mongodb";
 import type { Auth } from "@/lib/auth/core.server.ts";
 import {
@@ -200,4 +209,217 @@ Deno.test(
     expect(lease?.originalId.equals(ready)).toBe(true);
     expect(await claim()).toBeNull();
   }),
+);
+
+Deno.test(
+  "simultaneous dispatch and admission for disjoint ranges share the Eco budget",
+  withFixtures(["Admin", "Mongo"], async (admin, { db }) => {
+    await createIndexes(db);
+    const mongo = getMongoResource(admin);
+    const starts = [0, 1, 2].map((index) => chunk(new ObjectId(), index));
+    await db.collection("audio_chunks").insertMany(starts);
+    const winners = await Promise.all(
+      starts.map(({ start }, index) =>
+        reserveRecording(
+          mongo,
+          { ...archive, start, end: start },
+          String(new ObjectId()),
+          index === 0 ? "queued" : "dispatch",
+          1,
+        )
+      ),
+    );
+    expect(winners.filter(Boolean)).toHaveLength(1);
+    expect(await db.collection("diarization_recording_leases").countDocuments())
+      .toBe(1);
+  }),
+);
+
+Deno.test(
+  "startup arms a wakeup for an interrupted reservation and later audio retry",
+  withFixtures(["Admin", "Mongo"], async (admin, { db }) => {
+    await createIndexes(db);
+    const mongo = getMongoResource(admin);
+    const recording = new ObjectId();
+    const retryAt = new Date(Date.now() + 180_000);
+    await db.collection("audio_chunks").insertMany([
+      chunk(recording, 0),
+      {
+        ...chunk(new ObjectId(), 1),
+        diarizationFailure: { status: "will_retry", retryAt },
+      },
+    ]);
+    const lease = await reserveRecording(mongo, archive, "lost", "queued", 1);
+    expect(lease?.originalId.equals(recording)).toBe(true);
+    const leases = db.collection("diarization_recording_leases");
+    const expiry = (await leases.findOne({ _id: recording }))!.expiresAt;
+    const checks: number[] = [];
+    expect(
+      await diarization.hasPendingWork!({
+        mongo,
+        reason: "startup",
+        scheduleRecheck: (ms) => checks.push(Date.now() + ms),
+      }),
+    ).toBe(true);
+    expect(await reserveRecording(mongo, archive, "next", "queued", 1))
+      .toBeNull();
+    expect(checks).toHaveLength(2);
+    expect(Math.abs(checks[0] - +expiry)).toBeLessThan(1000);
+    expect(Math.abs(checks[1] - +retryAt)).toBeLessThan(1000);
+    await leases.updateOne({ _id: recording }, {
+      $set: { expiresAt: new Date(0) },
+    });
+    const next = await reserveRecording(mongo, archive, "next", "queued", 1);
+    expect(next?.originalId.equals(recording)).toBe(true);
+  }),
+);
+
+async function setupEco(db: Db) {
+  await createIndexes(db);
+  await db.collection("configs").insertOne({
+    _id: new ObjectId("0".repeat(24)),
+    diarizationMode: "eco",
+    workers: { diarization: { concurrency: 2, triggerIntervalSeconds: 0 } },
+    diarizationProfiles: {
+      includeEnvironment: false,
+      profiles: [{
+        id: "fixture",
+        name: "mock",
+        baseUrl: "http://127.0.0.1:1",
+        enabled: true,
+        readinessMode: "strict",
+        priority: 1,
+        concurrency: 2,
+      }],
+    },
+  });
+  invalidateExternalServicesHealthCache();
+}
+
+Deno.test(
+  "a second offline health probe rearms diarization even with zero provider slots",
+  withFixtures(
+    ["Admin", "Mongo", "JobQueue", "MockFetch"],
+    async (_, { db }, _queue, mock) => {
+      await setupEco(db);
+      await db.collection("audio_chunks").insertOne(chunk(new ObjectId(), 0));
+      mock.addMock(
+        /.*/,
+        () => Response.json({ ready: false }, { status: 503 }),
+      );
+      const wakeups: number[] = [];
+      using _retry = stub(triggerManager, "scheduleRecheck", (name, ms) => {
+        if (name === "diarization") {
+          wakeups.push(ms);
+        }
+      });
+      try {
+        await triggerManager.start();
+        await triggerManager.triggerNow("diarization", "health retry");
+        expect(wakeups).toEqual([60_000]);
+        expect(
+          await db.collection("jobs").countDocuments({ type: "diarization" }),
+        ).toBe(0);
+      } finally {
+        await triggerManager.stop();
+        invalidateExternalServicesHealthCache();
+      }
+    },
+  ),
+);
+
+Deno.test(
+  "Eco defers the same locked manual job until its requested range can run",
+  withFixtures(
+    ["Admin", "Mongo", "JobQueue", "MockFetch"],
+    async (admin, { db }, _, mock) => {
+      await setupEco(db);
+      mock.addMock(/.*/, () =>
+        Response.json({
+          ready: true,
+          status: "ok",
+          modelsLoaded: true,
+          modelVersion: "lab",
+          embeddingSpaceId: "space",
+          modelId: "fixture",
+          data: [{ id: "mock" }],
+        }));
+      const mongo = getMongoResource(admin);
+      const queue = getQueue("diarization");
+      const jobId = String(new ObjectId());
+      const a = chunk(new ObjectId(), 0);
+      const b = chunk(new ObjectId(), 1);
+      await db.collection("audio_chunks").insertMany([a, b]);
+      const lease = await reserveRecording(
+        mongo,
+        { ...archive, end: a.start },
+        "busy",
+        "dispatch",
+        1,
+      );
+      if (!lease) throw new Error("Expected a busy recording");
+      const worker = new Worker(queue.name, null, {
+        connection: redis,
+        autorun: false,
+      });
+      const token = crypto.randomUUID();
+      let active;
+      try {
+        const start = b.start.toISOString();
+        const end = new Date(+b.start + 10_000).toISOString();
+        const result = await enqueueJob(
+          {
+            type: "diarization",
+            mode: "missing",
+            start,
+            end,
+          },
+          { jobId, priority: 7, trigger: { type: "manual" } },
+          admin,
+        );
+        expect(result.id).toBe(jobId);
+        active = await worker.getNextJob(token, { block: false });
+        if (!active) throw new Error("Expected an active manual request");
+        expect(active.id).toBe(jobId);
+        const filter = { _id: new ObjectId(jobId) };
+        await db.collection("jobs").updateOne(filter, {
+          $set: { state: "active", startedAt: new Date() },
+        });
+        await expect(processJob(active)).rejects.toBeInstanceOf(DelayedError);
+        expect(await active.getState()).toBe("delayed");
+        expect(await db.collection("jobs").findOne(filter)).toMatchObject({
+          state: "waiting",
+          trigger: { type: "manual" },
+          delayedRecovery: { reason: "diarization_recording_busy" },
+        });
+        await releaseRecording(mongo, lease);
+        await active.promote();
+        active = await worker.getNextJob(token, { block: false });
+        if (!active) throw new Error("Missing deferred request");
+        expect(active.id).toBe(jobId);
+        expect(active.opts.priority).toBe(7);
+        expect(active.data).toMatchObject({
+          start,
+          end,
+          routingContext: { providerProfileId: "fixture" },
+        });
+        const resumed = await reserveRecording(
+          mongo,
+          active.data,
+          jobId,
+          "dispatch",
+          1,
+        );
+        expect(resumed?.originalId.equals(b.original_id)).toBe(true);
+      } finally {
+        if (active && await active.getState() === "active") {
+          await active.moveToCompleted({}, token, false);
+        }
+        await worker.close(true);
+        await queue.remove(jobId);
+        await releaseRecording(mongo, lease);
+        invalidateExternalServicesHealthCache();
+      }
+    },
+  ),
 );

@@ -323,6 +323,7 @@ export class TriggerManager {
             ? error.message
             : String(error);
           if (message.includes("admission drain is temporarily busy")) {
+            this.scheduleRecheck(jobName, 5_000, "busy admission");
             log("DEBUG", "Skipping trigger while admission drain is active", {
               jobName,
               reason,
@@ -392,6 +393,12 @@ export class TriggerManager {
           activeJobs,
           pendingWork,
         );
+      if (diarizatorRuntime && freeSlots === 0) {
+        // A prior health retry can arrive while the pool is still offline.
+        // No enqueue is attempted in this branch, so no exception will rearm it.
+        this.scheduleHealthRetry(jobName);
+        return;
+      }
       log("INFO", `Enqueuing jobs`, { jobName, reason, freeSlots });
       const triggeredJobData = await buildTriggeredJobData(
         implementation,
@@ -474,7 +481,12 @@ export class TriggerManager {
             );
           }
         } catch (error) {
-          if (error instanceof NoRecordingAvailable) break;
+          if (error instanceof NoRecordingAvailable) {
+            // A competing admission may have taken the lock or created a
+            // lease after the preflight. Do not depend on a completion event.
+            if (!enqueued) this.scheduleHealthRetry(jobName);
+            break;
+          }
           const message = error instanceof Error
             ? error.message
             : String(error);

@@ -156,7 +156,38 @@ export default new NetworkJobCapability({
     { resource: "db/speaker_profiles", action: "read", effect: "allow" },
   ],
   maxConcurrency: 1,
-  hasPendingWork: async ({ mongo }) => {
+  hasPendingWork: async ({ mongo, scheduleRecheck }) => {
+    // Neither an expiring reservation nor a retry deadline emits an audio
+    // event. Reconstruct both wakeups on startup, even with polling disabled.
+    if (scheduleRecheck) {
+      const now = new Date();
+      const [lease, retry] = await Promise.all([
+        mongo({
+          action: "findOne",
+          collection: "diarization_recording_leases",
+          query: { expiresAt: { $gt: now } },
+          options: { sort: { expiresAt: 1 }, projection: { expiresAt: 1 } },
+        }),
+        mongo({
+          action: "findOne",
+          collection: "audio_chunks",
+          query: {
+            "vad.has_speech": true,
+            diarized_at: null,
+            "diarizationFailure.status": "will_retry",
+            "diarizationFailure.retryAt": { $gt: now },
+          },
+          options: {
+            sort: { "diarizationFailure.retryAt": 1 },
+            projection: { "diarizationFailure.retryAt": 1 },
+          },
+        }),
+      ]);
+      for (const date of [lease?.expiresAt, retry?.diarizationFailure?.retryAt]) {
+        if (date instanceof Date) scheduleRecheck(date.getTime() - Date.now());
+      }
+    }
+
     // Reconcile an exhausted fixed-range campaign before provider routing.
     // Otherwise an unavailable diarizator prevents the database-only cleanup,
     // and the watchdog keeps trying the same already-covered range forever.

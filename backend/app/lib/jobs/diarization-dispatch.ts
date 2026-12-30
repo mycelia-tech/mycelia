@@ -1,4 +1,6 @@
 import { ObjectId } from "bson";
+import { ExecutionError } from "redlock";
+import { redlock } from "@/lib/redis.ts";
 import type { getMongoResource } from "@/lib/mongo/core.server.ts";
 import type { JobData } from "./types.ts";
 import { jobProcessLimit } from "./job-process-pool.ts";
@@ -50,7 +52,7 @@ export class NoRecordingAvailable extends Error {
   }
 }
 
-function readyQuery(data: JobData, now: Date) {
+function pendingQuery(data: JobData) {
   const start: Record<string, Date> = {};
   if (data.start) start.$gte = new Date(data.start as string);
   if (data.end) start.$lte = new Date(data.end as string);
@@ -58,11 +60,33 @@ function readyQuery(data: JobData, now: Date) {
   return {
     "vad.has_speech": true,
     diarized_at: null,
-    processing_by: null,
     "diarizationFailure.status": { $ne: "needs_attention" },
-    "diarizationFailure.retryAt": { $not: { $gt: now } },
     ...(Object.keys(start).length ? { start } : {}),
   };
+}
+
+function readyQuery(data: JobData, now: Date) {
+  return {
+    ...pendingQuery(data),
+    processing_by: null,
+    "diarizationFailure.retryAt": { $not: { $gt: now } },
+  };
+}
+
+/** A claimed or temporarily backed-off chunk still belongs to the request. */
+export async function hasUnresolvedRecording(mongo: Mongo, data: JobData) {
+  return Boolean(
+    await mongo({
+      action: "findOne",
+      collection: "audio_chunks",
+      query: { ...pendingQuery(data), original_id: { $type: "objectId" } },
+      options: {
+        projection: { _id: 1 },
+        hint: "audio_chunks_diarization_pending_v2",
+        maxTimeMS: 5_000,
+      },
+    }),
+  );
 }
 
 // Match the Python cursor's lower-bound proof. The backlog index rules out
@@ -148,9 +172,10 @@ export async function enqueueReservedRecording<T>(
 }
 
 /**
- * Reserve under the shared route admission lock. Only Mongo sees the queued
- * token. At the process boundary rotate it again, including on redelivery.
- * A delayed job whose reservation expired can pick another eligible source.
+ * Every archive admission shares this lock, including manual dispatch and
+ * redelivery. Unique recording IDs alone cannot enforce a pool-wide limit.
+ * Release it before enqueue or any external call. Only Mongo sees the queued
+ * token. Rotate it at dispatch and re-evaluate expired work.
  */
 export async function reserveRecording(
   mongo: Mongo,
@@ -158,6 +183,39 @@ export async function reserveRecording(
   jobId: string,
   phase: "queued" | "dispatch",
   limit: number,
+): Promise<Reservation | null> {
+  let selected: Reservation | null | undefined;
+  try {
+    return await redlock.using(
+      ["mycelia:lock:archive-recording-admission:v1"],
+      30_000,
+      async (signal) => {
+        selected = await claimUnderLock(
+          mongo,
+          data,
+          jobId,
+          phase,
+          limit,
+          signal,
+        );
+        return selected;
+      },
+    );
+  } catch (error) {
+    // The lease, if committed, is authoritative even if lock release failed.
+    if (selected !== undefined) return selected;
+    if (error instanceof ExecutionError) return null;
+    throw error;
+  }
+}
+
+async function claimUnderLock(
+  mongo: Mongo,
+  data: JobData,
+  jobId: string,
+  phase: "queued" | "dispatch",
+  limit: number,
+  signal: AbortSignal,
 ): Promise<Reservation | null> {
   const now = new Date();
   const active: ActiveLease[] = await mongo({
@@ -193,6 +251,7 @@ export async function reserveRecording(
       query: { ...ready, original_id: own._id },
       options: { projection: { _id: 1 }, maxTimeMS: 5_000 },
     });
+    if (signal.aborted) return null;
     if (candidate && active.length <= limit) {
       const renewed = await mongo({
         action: "findOneAndUpdate",
@@ -217,7 +276,7 @@ export async function reserveRecording(
   const excluded = active.filter((lease) => lease !== own).map((l) => l._id);
   while (excluded.length < limit) {
     const originalId = await nextRecording(mongo, ready, excluded);
-    if (!originalId) return null;
+    if (!originalId || signal.aborted) return null;
     const doc = await mongo({
       action: "findOneAndUpdate",
       collection,
