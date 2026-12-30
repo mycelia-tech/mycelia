@@ -1863,13 +1863,21 @@ On a conflict the worker tries once to append to the latest history, reusing
 the existing response without calling the model again.
 
 Mongo change metadata triggers indexed checks for pending audio and summary
-jobs. The default polling fallback runs every five minutes. After an STT
-profile returns HTTP 429 or 5xx, new transcription jobs avoid that profile
-for five minutes. The backend shares this pause through Redis. If no eligible
-profile remains, a one-minute health timer rechecks for pending work even
-when polling is disabled. The pause does not replay an audio request or
-change the retry delay of the failed sequence. `force` and `cursor` on a
-speaker source index rebuild apply only to the individual job.
+jobs. Closing a clip also triggers a check. Automatic summaries select single,
+closed, positive-length clips before limiting the batch. The default polling
+fallback runs every five minutes. If all worker slots are busy, pending audio
+and summary checks retry in five seconds, including in event-only mode.
+
+After an STT profile returns HTTP 401, 403, 404, 429 or 5xx, new transcription
+jobs avoid that profile for five minutes. The backend shares this pause
+through Redis. If no eligible profile remains, a one-minute health timer
+rechecks pending work. The failed sequence retains its own 30-minute delay.
+When polling is disabled, the backend schedules a check for the oldest error
+or abandoned claim and reconstructs the deadline from MongoDB at startup.
+The transport never resends an ambiguous POST within an attempt.
+
+`force` and `cursor` on a speaker source index rebuild apply only to the
+individual job.
 
 Extraction and summarization retain failed sources and retry them with
 bounded exponential backoff:
@@ -1920,8 +1928,16 @@ when their LLM provider is healthy.
 
 #### Check speech boundaries after transcription
 
+The sequence creator groups recently ingested speech until a confirmed
+silence, a full 30-chunk window or 60 seconds without another speech chunk.
+The worker schedules a check for any open tail. Older records without an
+ingestion timestamp remain immediately eligible. Publishing a ready sequence
+and assigning its chunks share one MongoDB transaction. This requires the
+replica set used by the change stream. Long sequences keep the existing
+one-chunk overlap for context.
+
 For an isolated speech chunk, the sequence creator may include the preceding
-10 s chunk as context. A transcription segment at offset zero can include that
+10 s chunk if it is silent and unassigned. A segment at offset zero can include that
 silent lead-in in the conversation's playback range. Check the effective
 `whisperVadFilter` on the provider and compare the segment offset with the
 actual audio or diarization before changing the ingest VAD threshold. See
