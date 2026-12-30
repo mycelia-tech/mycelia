@@ -705,6 +705,8 @@ Two Jobs tasks prepare the indexed projections used by this path.
   the catalog. Migration `0104` discards the old cursor and invalidates the v2
   count. Only previously ready v2 catalogs request a one-time background
   rebuild at startup. An interrupted upgrade resumes at the next startup.
+  The backfill, its verification query and the entity worker all apply the same
+  Unicode whitespace rules to names.
 - `objectTimelineDensityRebuild` builds the isolated `object_timeline_density`
   projection in 31-day source windows. At a far zoom, the Timeline reads only
   this projection and makes no raw object-list request.
@@ -1400,9 +1402,13 @@ work. The `diarizationMode` setting accepts `eco`, `auto` (default), or
 for other queues and Turbo can fill the pool. Both respect worker and
 provider limits. With an unbounded pool they use the same limits. Archive
 reservations share one admission lock across automatic and manual dispatch.
-When capacity is busy a manual range stays on its original BullMQ job,
-including the priority and provider. An interrupted reservation wakes the
-scheduler at lease expiry. Jobs and Audio Pipeline count a recording as
+A manual range keeps its BullMQ job, priority and provider during contention
+or a provider outage. The delayed job releases the provider slot and retries
+admission every 15 seconds under the shared route lock. The provider must
+be healthy and have a slot before the recording can be dispatched again.
+An interrupted reservation wakes the scheduler at lease expiry. The stale
+claim reaper requests a new check if it releases chunks after that deadline.
+Jobs and Audio Pipeline count a recording as
 running once Python holds its lease for an active job. Keep
 transcription concurrency aligned with the sum of enabled provider slots.
 Measure completed audio per hour, timeouts, host swap activity and container
@@ -1901,8 +1907,13 @@ closed, positive-length clips before limiting the batch. The default polling
 fallback runs every five minutes. If all worker slots are busy, pending audio
 and summary checks retry in five seconds, including in event-only mode.
 Releasing a speech chunk triggers another check for transcription. Merged
-extraction schedules a check for the earliest retry or stale claim. The
-diarization scheduler retries offline providers once a minute when work is
+extraction and summarization schedule a check for the earliest retry or
+stale claim. A summary readiness check counts at most one batch per free
+slot. Migration `0105` adds a sparse index on `_summarizationFailure.retryAfter`.
+Apply it before enabling the new backend on large archives. Its rollback
+drops only that index. The recording player applies the same word alignment
+and clip bounds as the summary when a segment crosses a cut.
+The diarization scheduler retries offline providers once a minute when work is
 pending and the worker is enabled.
 
 After an STT profile returns HTTP 401, 403, 404, 429 or 5xx, new transcription

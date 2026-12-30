@@ -5,7 +5,8 @@
 ### Audio processing and recovery
 
 - Reserve an independent recording before dispatching archive diarization. Audio Pipeline and Jobs show active recordings and reasons for waiting. Eco processes one recording at a time, Auto leaves room for other tasks when possible and Turbo uses the configured capacity.
-- Preserve manual diarization ranges and priorities while the mode limit is full. After a restart, resume from outstanding leases and delayed retries even when polling is disabled.
+- Preserve the range, priority and provider on a manual diarization request while capacity is full or the provider recovers. Other work can use the slot during the delay. Recheck the queue after stale audio claims are cleared.
+- Resume pending summaries after a retry deadline or restart even when polling is disabled. Limit readiness checks to the work that fits in the free slots. The recording player now clips transcript text at the same word boundaries as the summary.
 - Retry discovery when a provider or its slots block a follow-up batch. A new automatic transcription batch can use a healthy alternative. Explicitly pinned routes stay pinned.
 - Retain the FLAC file transport and upload deadlines from rc.1 together with the meeting icons from rc.2. Provider failures now include the HTTP status even for an empty response. The optional GigaAM Live adapter is separate from the file worker and does not switch existing profiles.
 - Group incoming speech until a pause, a full window or one minute of inactivity. Publish each sequence and its chunk assignments together. An isolated chunk can use an unassigned silent lead-in.
