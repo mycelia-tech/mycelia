@@ -698,11 +698,13 @@ viewport. Cached type counts refresh separately from the more expensive orphan
 count; a failed orphan refresh keeps the last value instead of replacing it with
 zero.
 
-Two manual-only Jobs tasks prepare the indexed projections used by this path:
+Two Jobs tasks prepare the indexed projections used by this path.
 
 - `objectListCatalogBackfill` fills `_listCategories` in batches of 1000 and
-  enables the catalog only after missing/mismatch and legacy-count parity checks
-  pass.
+  verifies category counts and the pending classification flag before enabling
+  the catalog. Migration `0104` discards the old cursor and invalidates the v2
+  count. Only previously ready v2 catalogs request a one-time background
+  rebuild at startup. An interrupted upgrade resumes at the next startup.
 - `objectTimelineDensityRebuild` builds the isolated `object_timeline_density`
   projection in 31-day source windows. At a far zoom, the Timeline reads only
   this projection and makes no raw object-list request.
@@ -719,10 +721,11 @@ For an existing database, use a controlled rollout:
    state fields existed. Migration `0063` adds the Jobs dashboard snapshots,
    run-history rollups, Timeline campaign lifecycle, and the indexed entity
    typing marker. Do not restart MongoDB or Redis.
-3. Run one `objectListCatalogBackfill` job. Its `hasMore` continuations drain
-   the catalog automatically; verify `object_list_state` has
-   `schemaVersion: 2, ready: true, entityTypingReady: true` before treating
-   indexed section reads and the covered entity-typing backlog count as active.
+3. For an unprepared catalog, run `objectListCatalogBackfill` once.
+   Its `hasMore` continuations drain the catalog. After the manual run or
+   automatic v2 upgrade, verify `object_list_state` has
+   `schemaVersion: 3, ready: true, entityTypingReady: true`. Refresh the
+   exact backlog in Jobs to calculate the new pending count.
 4. Run one `objectTimelineDensityRebuild` job. Enable/accept the far-zoom bars
    only after `object_timeline_density_state._id = "current"` reports
    `ready: true` and `building: false`.
@@ -1085,7 +1088,7 @@ Keep live service availability separate from corpus-wide statistics:
 - Exact backlog metrics run sequentially and keep their own freshness/error
   state. A timeout preserves that metric's previous value. Entity typing never
   falls back to the former negative full scan: after `objectListCatalogBackfill`
-  validates schema v2, it uses the partial `_entityTypingPending` index.
+  validates schema v3, it uses the partial `_entityTypingPending` index.
   Saving an entity classification clears the pending indicator in the same
   write, including an `other` result without a type flag. Clearing the marker
   makes a named object eligible again only if no type flag is present. An
@@ -1395,7 +1398,12 @@ Select **Eco** in Audio Pipeline for one archive recording during interactive
 work. The `diarizationMode` setting accepts `eco`, `auto` (default), or
 `turbo`. With a bounded `JOB_PROCESS_LIMIT`, Auto leaves one process slot
 for other queues and Turbo can fill the pool. Both respect worker and
-provider limits. With an unbounded pool they use the same limits. Keep
+provider limits. With an unbounded pool they use the same limits. Archive
+reservations share one admission lock across automatic and manual dispatch.
+When capacity is busy a manual range stays on its original BullMQ job,
+including the priority and provider. An interrupted reservation wakes the
+scheduler at lease expiry. Jobs and Audio Pipeline count a recording as
+running once Python holds its lease for an active job. Keep
 transcription concurrency aligned with the sum of enabled provider slots.
 Measure completed audio per hour, timeouts, host swap activity and container
 CPU before increasing limits. Check the effective Compose file list and
@@ -1859,7 +1867,8 @@ numbered speech and links. The worker maps source IDs to filtered utterance
 ranges. It uses the CommonMark parser from the frontend Markdown stack
 (`mdast-util-from-markdown`) to discard model-supplied transcript links and
 reference definitions before resolving citations. Ordinary link labels,
-including emphasized words, stay in the note. The displayed offset
+including emphasized words, stay in the note. Citation IDs inside code
+and ordinary parenthetical corrections are preserved. The displayed offset
 is relative to the start of the recording range.
 The link opens the current transcript for that interval. The model chooses
 which statements each line supports, so verify important claims against speech.
@@ -1880,7 +1889,9 @@ the conversation now has multiple clips or no longer contains the requested
 range. During batch processing the worker skips changed targets and releases
 the claim. It rechecks the clip before inference and before saving.
 The page applies pending star changes in order to the latest history by job
-ID or unambiguous legacy timestamp. Object updates check the version at the MongoDB write.
+ID or unambiguous legacy timestamp. Internal navigation waits for autosave
+or asks about manual edits. An object update checks the version and returns
+the written document in one MongoDB operation.
 On a conflict the worker tries once to append to the latest history, reusing
 the existing response without calling the model again.
 
@@ -1889,6 +1900,10 @@ jobs. Closing a clip also triggers a check. Automatic summaries select single,
 closed, positive-length clips before limiting the batch. The default polling
 fallback runs every five minutes. If all worker slots are busy, pending audio
 and summary checks retry in five seconds, including in event-only mode.
+Releasing a speech chunk triggers another check for transcription. Merged
+extraction schedules a check for the earliest retry or stale claim. The
+diarization scheduler retries offline providers once a minute when work is
+pending and the worker is enabled.
 
 After an STT profile returns HTTP 401, 403, 404, 429 or 5xx, new transcription
 jobs avoid that profile for five minutes. The backend shares this pause

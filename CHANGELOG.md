@@ -5,6 +5,7 @@
 ### Audio processing and recovery
 
 - Reserve an independent recording before dispatching archive diarization. Audio Pipeline and Jobs show active recordings and reasons for waiting. Eco processes one recording at a time, Auto leaves room for other tasks when possible and Turbo uses the configured capacity.
+- Preserve manual diarization ranges and priorities while the mode limit is full. After a restart, resume from outstanding leases and delayed retries even when polling is disabled.
 - Retry discovery when a provider or its slots block a follow-up batch. A new automatic transcription batch can use a healthy alternative. Explicitly pinned routes stay pinned.
 - Retain the FLAC file transport and upload deadlines from rc.1 together with the meeting icons from rc.2. Provider failures now include the HTTP status even for an empty response. The optional GigaAM Live adapter is separate from the file worker and does not switch existing profiles.
 - Group incoming speech until a pause, a full window or one minute of inactivity. Publish each sequence and its chunk assignments together. An isolated chunk can use an unassigned silent lead-in.
@@ -14,6 +15,7 @@
 
 ### Recording Notes
 
+- Save pending changes before opening meeting export. With autosave off, choose whether to save or discard edits. Removing a citation leaves ordinary parenthetical corrections and code intact.
 - If a summary arrives while saving a card, reapply pending stars to the updated history and retry unrelated edits once. Concurrent changes to the same field leave a draft for review.
 - Save a new conversation before generating a summary. Long clips include transcripts beyond the first 1,000 records. At a clip boundary the note and its transcript links use the same aligned words. Export preserves plain recaps and code examples in Markdown notes.
 - Choose **Auto** for a takeaway, agreed tasks, topics and open questions. Short voice memos can fit in one sentence. **Detailed** keeps more context, and **Actions** focuses on commitments.
@@ -29,9 +31,11 @@
 
 ### Upgrade
 
-Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together, including the backend Deno lockfile for the Markdown parser. Let the backend run migrations `0099` through `0103` in order. Migrations `0100` and `0101` build two transcript indexes. Allow disk space and time for index creation. The others add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
+Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together, including the backend Deno lockfile for the Markdown parser. Let the backend run migrations `0099` through `0104` in order. Migrations `0100` and `0101` build two transcript indexes. Allow disk space and time for index creation. Migrations `0099`, `0102` and `0103` add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
 
-For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0103`, `0102`, `0101`, `0100`, `0099`) only if they were applied by this upgrade and are the last five applied. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
+Migration `0104` invalidates the old pending entity count. On startup, the catalog worker rechecks previously active catalogs in batches. Once the version 3 catalog is ready, refresh exact counts in Jobs. For a new or unprepared catalog, run **Object-list catalog backfill** first.
+
+For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0104`, `0103`, `0102`, `0101`, `0100`, `0099`) only if they were applied by this upgrade and are the last six applied. After downgrading, run the previous catalog backfill before relying on its indexed counts. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
 
 ## v2026.12.30-rc.2
 
