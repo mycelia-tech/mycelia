@@ -164,6 +164,7 @@ Deno.test("Auto leaves other languages and ambiguous speech to a prompt without 
   for (
     const text of [
       "Tenemos que cambiar el lugar del taller.",
+      "We hebben dit gisteren besproken. Dat was duidelijk en vandaag is het afgerond",
       "Vamos a revisar los costes mañana. Luego hablamos con todo el equipo y dejamos el proyecto listo. We can do it.",
       "We can do it. Vamos a revisar los costes mañana. Luego hablamos con todo el equipo y dejamos el proyecto listo.",
       "Това не е решение. Ще говорим утре или в петък.",

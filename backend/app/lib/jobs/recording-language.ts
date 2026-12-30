@@ -13,6 +13,13 @@ const english = new Set(
     .split(" "),
 );
 
+// Words such as "we", "was", "is" and "will" are also common outside
+// English. Require at least one more distinctive cue before forcing English.
+const englishCues = new Set(
+  "the were not this that these those our they you your she would should can could need please and but with from which what how where when why today tomorrow"
+    .split(" "),
+);
+
 // Count the spoken words before adding source IDs, dates or written notes.
 // Neither acronym-heavy product names nor speaker tags should pick the locale.
 export function recordingLanguage(
@@ -57,7 +64,11 @@ export function recordingLanguage(
   // A few English function words in a longer non-English discussion
   // should leave the choice to the multilingual prompt. The Cyrillic
   // portion has its own threshold above.
-  if (englishWords.size >= 2 && englishCount / (words - cyrillic) >= 0.2) {
+  if (
+    englishWords.size >= 2 &&
+    [...englishWords].some((word) => englishCues.has(word)) &&
+    englishCount / (words - cyrillic) >= 0.2
+  ) {
     return "en";
   }
   return "auto";
