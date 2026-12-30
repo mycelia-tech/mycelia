@@ -4,6 +4,7 @@ import asyncio
 import os
 import logging
 import threading
+from contextlib import asynccontextmanager
 from contextvars import copy_context
 from dataclasses import dataclass
 from fastapi import FastAPI, HTTPException, Request, Header, Depends
@@ -23,7 +24,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Mycelia Worker Server")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Loading jobs also loads the Silero model. Fail startup before accepting
+    # requests, but keep importing the server independent of the model cache.
+    _load_jobs()
+    yield
+
+
+app = FastAPI(title="Mycelia Worker Server", lifespan=lifespan)
 
 
 @dataclass
@@ -67,8 +77,6 @@ def _load_jobs():
     register_job("speakerIdentity", SpeakerIdentityJobData, process_speaker_identity_job)
     register_job("profileReenrollment", ProfileReenrollmentJobData, process_profile_reenrollment_job)
 
-
-_load_jobs()
 
 
 def get_token(authorization: Optional[str] = Header(None)) -> Optional[str]:
