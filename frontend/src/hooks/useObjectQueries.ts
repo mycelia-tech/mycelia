@@ -111,6 +111,13 @@ export function getRelationships(
   });
 }
 
+export function isVersionConflict(error: unknown) {
+  return error instanceof Error && (
+    ("status" in error && error.status === 409) ||
+    ("code" in error && error.code === 409)
+  );
+}
+
 // Mutation for updating an object
 export function useUpdateObject() {
   const queryClient = useQueryClient();
@@ -135,17 +142,24 @@ export function useUpdateObject() {
         value,
       });
     },
-    onSuccess: (result, { id }) => {
+    onSuccess: async (result, { id }) => {
+      // An older in-flight detail response must not replace the new version.
+      await queryClient.cancelQueries({ queryKey: objectKeys.detail(id), exact: true });
       // Update cached object with new version
-      queryClient.setQueryData(objectKeys.detail(id), result);
+      queryClient.setQueryData<Object>(objectKeys.detail(id), (cached) =>
+        (cached?.version ?? 0) > (result.version ?? 0) ? cached : result
+      );
       // Invalidate related queries
       queryClient.invalidateQueries({ queryKey: objectKeys.related(id) });
       queryClient.invalidateQueries({ queryKey: objectKeys.lists() });
     },
-    onError: (error: any, { id }) => {
-      if (error.code === 409) {
-        // Conflict - refresh object data
-        queryClient.invalidateQueries({ queryKey: objectKeys.detail(id) });
+    onError: (error, { id }) => {
+      if (isVersionConflict(error)) {
+        // Let the caller rebase only after the active detail query settles.
+        return queryClient.invalidateQueries({
+          queryKey: objectKeys.detail(id),
+          exact: true,
+        });
       }
     },
   });

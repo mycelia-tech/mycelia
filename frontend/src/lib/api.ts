@@ -7,7 +7,11 @@ export interface CallResourceOptions {
 }
 
 export class ApiRequestError extends Error {
-  constructor(message: string, readonly requestId?: string) {
+  constructor(
+    message: string,
+    readonly requestId?: string,
+    readonly status?: number,
+  ) {
     super(message);
   }
 }
@@ -172,6 +176,7 @@ export class ApiClient {
       throw new ApiRequestError(
         await readApiError(response),
         response.headers.get("X-Mycelia-Request-Id") ?? undefined,
+        response.status,
       );
     }
 

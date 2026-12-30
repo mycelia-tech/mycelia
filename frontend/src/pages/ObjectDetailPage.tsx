@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PersonVoices } from "@/modules/speakers/VoicePerson";
 import { PersonTelegram } from "@/components/PersonTelegram";
 import { meetingLink } from "@/lib/meetingExport";
@@ -41,13 +41,11 @@ import {
 } from "lucide-react";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { SmartBackButton } from "@/components/SmartBackButton";
-import { useQueryClient } from "@tanstack/react-query";
+import { useObjectEdits } from "@/hooks/useObjectEdits";
 import {
-  objectKeys,
   useDeleteObject,
   useDuplicateCandidates,
   useObject,
-  useUpdateObject,
 } from "@/hooks/useObjectQueries";
 import { MergeObjectDialog } from "@/components/dialogs/MergeObjectDialog";
 import { SplitObjectDialog } from "@/components/dialogs/SplitObjectDialog";
@@ -58,7 +56,6 @@ import { MetadataDisplay } from "@/components/MetadataDisplay";
 import { ObjectLocationSection } from "@/components/location/ObjectLocationSection";
 import { ObjectPlayerTranscript } from "@/components/ObjectPlayerTranscript";
 import { TimeRangeEditDialog } from "@/components/TimeRangeEditDialog";
-import { applySummaryStars, summaryStarEdits } from "@/lib/summaryHistory";
 import { SummarySection } from "@/components/SummarySection";
 import { Markdown } from "@/components/Markdown";
 import {
@@ -192,19 +189,21 @@ function EditableTitle({
   name,
   onIconChange,
   onNameChange,
+  onStartEditing,
 }: {
   icon: any;
   name: string;
   onIconChange: (icon: any) => void;
   onNameChange: (name: string) => void;
+  onStartEditing: () => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(name);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setEditName(name);
-  }, [name]);
+    if (!isEditing) setEditName(name);
+  }, [name, isEditing]);
 
   useEffect(() => {
     if (isEditing && inputRef.current) {
@@ -276,7 +275,10 @@ function EditableTitle({
               type="button"
               className="flex max-w-full items-center gap-2 rounded text-left hover:text-primary focus-visible:outline focus-visible:outline-ring"
               title="Edit object name"
-              onClick={() => setIsEditing(true)}
+              onClick={() => {
+                onStartEditing();
+                setIsEditing(true);
+              }}
             >
               <span className="break-words [overflow-wrap:anywhere]">{name || "Untitled Object"}</span>
               <Pencil className="size-4 shrink-0 text-muted-foreground" />
@@ -376,10 +378,8 @@ const ObjectDetailPage = () => {
   const [searchParams] = useSearchParams();
   const summaryJobId = searchParams.get("summaryJobId");
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   // Use React Query hooks
   const { data: object, isLoading: loading, error } = useObject(id);
-  const updateObjectMutation = useUpdateObject();
   const deleteObjectMutation = useDeleteObject();
 
   // State for time range editing from metadata display
@@ -415,151 +415,19 @@ const ObjectDetailPage = () => {
     ? `/transcript?start=${selectedSummaryStart}&end=${selectedSummaryEnd}`
     : undefined;
 
+  // A background refresh may arrive while the user is still typing.
+  const titleBase = useRef<Object | undefined>(undefined);
+  const detailsBase = useRef<Object | undefined>(undefined);
   // State for editing details
   const [isEditingDetails, setIsEditingDetails] = useState(false);
   const [editingDetailsValue, setEditingDetailsValue] = useState("");
 
   // Autosave settings and status
   const { autoSave, setAutoSave, timeFormat: dateFormat } = useSettingsStore();
-  const [pendingChanges, setPendingChanges] = useState<Record<string, any>>({});
-  const pendingChangesRef = useRef<Record<string, any>>({}); // Ref to always get latest pending changes
-  const [lastSaved, setLastSaved] = useState<Date | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [, forceUpdate] = useState(0); // For relative time updates
-  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Keep ref in sync with state
-  useEffect(() => {
-    pendingChangesRef.current = pendingChanges;
-  }, [pendingChanges]);
-
-  // Update relative time every minute
-  useEffect(() => {
-    const interval = setInterval(() => forceUpdate((n) => n + 1), 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Cleanup timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  // Core save function - saves all pending changes sequentially with proper version tracking
-  const saveAllPendingChanges = useCallback(async () => {
-    // Get current object from cache to ensure we have the latest version
-    const currentObject = queryClient.getQueryData<typeof object>(
-      objectKeys.detail(id!),
-    );
-    if (!currentObject || !id) return;
-
-    // Use ref to get latest pending changes (avoids stale closure issue)
-    const changesToSave = { ...pendingChangesRef.current };
-    if (Object.keys(changesToSave).length === 0) return;
-
-    setIsSaving(true);
-    let latest = currentObject;
-    let successCount = 0;
-
-    // Save changes sequentially with updated version after each save
-    for (const [field, change] of Object.entries(changesToSave)) {
-      try {
-        // Regeneration can append versions while an edit is waiting to be saved.
-        const value = field === "summaries"
-          ? applySummaryStars(latest.summaries, change)
-          : change;
-        if (field === "summaries" && !value) {
-          throw new Error("The selected summary is no longer available");
-        }
-        const result = await updateObjectMutation.mutateAsync({
-          id: currentObject._id.toString(),
-          version: latest.version,
-          field,
-          value,
-        });
-        // Update version from response for next iteration
-        if (result && typeof result.version === "number") {
-          latest = result;
-        }
-        successCount++;
-        // Clear this field from pending
-        setPendingChanges((prev) => {
-          if (prev[field] !== change) {
-            // Edits made during a save are a suffix of the submitted list.
-            const current = prev[field];
-            if (field === "summaries" && current?.length > change.length &&
-              change.every((edit: unknown, i: number) => edit === current[i])) {
-              return { ...prev, summaries: current.slice(change.length) };
-            }
-            return prev;
-          }
-          const { [field]: _, ...rest } = prev;
-          return rest;
-        });
-      } catch (error) {
-        console.error(`Failed to save field ${field}:`, error);
-        // Stop on error to avoid cascading failures
-        break;
-      }
-    }
-
-    setIsSaving(false);
-    if (successCount > 0) {
-      setLastSaved(new Date());
-      // Invalidate to ensure UI shows latest version
-      queryClient.invalidateQueries({ queryKey: objectKeys.detail(id) });
-    }
-  }, [id, updateObjectMutation, queryClient]);
-
-  // Schedule autosave - debounces all changes together
-  const scheduleAutoSave = useCallback(() => {
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-    }
-    saveTimeoutRef.current = setTimeout(() => {
-      saveAllPendingChanges();
-    }, 500);
-  }, [saveAllPendingChanges]);
-
-  // Handle field update - updates UI immediately, schedules save if autosave enabled
-  const handleFieldUpdate = useCallback((field: string, value: any) => {
-    if (!object || !id) return;
-
-    // Summary edits use only version identities, never a form snapshot.
-    if (field === "summaries") return;
-    setPendingChanges((prev) => ({ ...prev, [field]: value }));
-
-    if (autoSave) {
-      scheduleAutoSave();
-    }
-  }, [object, id, autoSave, scheduleAutoSave]);
-
-  // Keep the intent, never a snapshot of the entire history.
-  const displayedSummaries = pendingChanges.summaries
-    ? applySummaryStars(object?.summaries, pendingChanges.summaries) ?? object?.summaries
-    : object?.summaries;
-  const handleStarSummary = (index: number) => {
-    if (!displayedSummaries?.[index]) return;
-    const edits = summaryStarEdits(displayedSummaries, index);
-    setPendingChanges((prev) => ({
-      ...prev,
-      summaries: [...(prev.summaries ?? []), ...edits],
-    }));
-    if (autoSave) scheduleAutoSave();
-  };
-
-  // Manual save - saves immediately
-  const handleManualSave = useCallback(() => {
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-    }
-    saveAllPendingChanges();
-  }, [saveAllPendingChanges]);
-
-  const hasPendingChanges = Object.keys(pendingChanges).length > 0;
+  const {
+    pendingChanges, displayedSummaries, hasPendingChanges, saveError, isSaving,
+    handleFieldUpdate, handleStarSummary, handleManualSave, keepEdit, discardEdit,
+  } = useObjectEdits(id, object, autoSave);
 
   // Convert Object to ObjectFormData for the form
   // Merge pendingChanges for instant visual feedback (before throttled save completes)
@@ -611,7 +479,7 @@ const ObjectDetailPage = () => {
     );
   }
 
-  if (error || !object) {
+  if (!object || (error && !hasPendingChanges)) {
     return (
       <div className="max-w-2xl mx-auto space-y-6">
         <div className="flex items-center gap-4">
@@ -672,21 +540,21 @@ const ObjectDetailPage = () => {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => handleFieldUpdate("starred", !object.starred)}
-              className={object.starred
+              onClick={() => handleFieldUpdate("starred", !formObject.starred)}
+              className={formObject.starred
                 ? "text-yellow-500 hover:text-yellow-600"
                 : "text-muted-foreground hover:text-yellow-500"}
-              title={object.starred ? "Remove from starred" : "Add to starred"}
+              title={formObject.starred ? "Remove from starred" : "Add to starred"}
             >
               <Star
-                className={`w-5 h-5 ${object.starred ? "fill-current" : ""}`}
+                className={`w-5 h-5 ${formObject.starred ? "fill-current" : ""}`}
               />
             </Button>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {/* Status indicator */}
             <div className="flex items-center gap-1.5 text-sm">
-              {updateObjectMutation.isPending
+              {isSaving
                 ? <span className="text-primary font-medium">Saving...</span>
                 : hasPendingChanges
                 ? <span className="text-amber-600 font-medium">● Unsaved</span>
@@ -709,13 +577,12 @@ const ObjectDetailPage = () => {
               <span className="text-muted-foreground">Auto</span>
             </div>
 
-            {/* Save button (shown when autosave is off) */}
-            {!autoSave && (
+            {!autoSave && !saveError && (
               <Button
                 variant={hasPendingChanges ? "default" : "outline"}
                 size="sm"
                 onClick={handleManualSave}
-                disabled={!hasPendingChanges || updateObjectMutation.isPending}
+                disabled={!hasPendingChanges || isSaving}
               >
                 <Save className="w-4 h-4 mr-1" />
                 Save
@@ -784,14 +651,26 @@ const ObjectDetailPage = () => {
             </Button>
           </div>
         </div>
+        {saveError && (
+          <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-destructive">{saveError.message}</span>
+            <Button size="sm" onClick={keepEdit} disabled={isSaving}>
+              {saveError.conflict ? "Keep my edit" : "Retry save"}
+            </Button>
+            <Button size="sm" variant="outline" onClick={discardEdit} disabled={isSaving}>
+              Discard this edit
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="flex min-w-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
         <EditableTitle
-          icon={object.icon}
-          name={object.name || ""}
+          icon={formObject.icon}
+          name={formObject.name || ""}
           onIconChange={(icon) => handleFieldUpdate("icon", icon)}
-          onNameChange={(name) => handleFieldUpdate("name", name)}
+          onStartEditing={() => { titleBase.current = object; }}
+          onNameChange={(name) => handleFieldUpdate("name", name, titleBase.current)}
         />
 
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
@@ -1070,7 +949,8 @@ const ObjectDetailPage = () => {
                 className="h-8 px-2 text-sm"
                 onClick={() => {
                   if (!isEditingDetails) {
-                    setEditingDetailsValue(object.details || "");
+                    detailsBase.current = object;
+                    setEditingDetailsValue(formObject.details || "");
                   }
                   setIsEditingDetails(!isEditingDetails);
                 }}
@@ -1083,7 +963,7 @@ const ObjectDetailPage = () => {
                   size="sm"
                   className="h-8 px-2 text-sm"
                   onClick={() => {
-                    handleFieldUpdate("details", editingDetailsValue);
+                    handleFieldUpdate("details", editingDetailsValue, detailsBase.current);
                     setIsEditingDetails(false);
                   }}
                 >
@@ -1104,8 +984,8 @@ const ObjectDetailPage = () => {
             : (
               <ScrollArea className="flex-1 [&>[data-radix-scroll-area-viewport]]:!overflow-y-scroll">
                 <div className="prose prose-sm max-w-none break-words pr-2 text-sm">
-                  {object.details
-                    ? <Markdown>{object.details}</Markdown>
+                  {formObject.details
+                    ? <Markdown>{formObject.details}</Markdown>
                     : (
                       <p className="text-muted-foreground text-xs">
                         No details. Click Edit to add.

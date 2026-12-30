@@ -354,6 +354,15 @@ describe("ApiClient", () => {
   });
 
   describe("callResource", () => {
+    it("carries the HTTP status through a rejected object update", async () => {
+      vi.mocked(auth.getCurrentJWT).mockResolvedValue("jwt-token");
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({ error: "Object was modified" }, { status: 409 }),
+      );
+      await expect(client.callResource("objects", { action: "update" }))
+        .rejects.toMatchObject({ status: 409 });
+    });
+
     it("calls resource with EJSON serialization", async () => {
       const requestBody = { action: "find", collection: "items" };
       const responseData = [{ id: 1, name: "item1" }];

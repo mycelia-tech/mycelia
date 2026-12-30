@@ -174,3 +174,39 @@ Deno.test(
     expect(JSON.stringify(body)).not.toContain(leaseId.toHexString());
   }),
 );
+
+Deno.test(
+  "object version conflicts reach API clients as 409 without returning the object",
+  withFixtures(["AdminAuthHeaders", "Mongo"], async (authHeaders, { db }) => {
+    const id = new ObjectId();
+    await db.collection("objects").insertOne({
+      _id: id,
+      version: 2,
+      name: "New name",
+      summaries: [{ text: "private note" }],
+    });
+    const response = await callExpressHandler(
+      apiResourceHandler,
+      "http://localhost/api/resource/objects",
+      {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        params: { name: "objects" },
+        body: {
+          action: "update",
+          id: id.toHexString(),
+          version: 1,
+          field: "name",
+          value: "My edit",
+        },
+      },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: "Object was modified by another user",
+    });
+    expect((await db.collection("objects").findOne({ _id: id }))?.name)
+      .toBe("New name");
+  }),
+);

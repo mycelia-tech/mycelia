@@ -77,6 +77,19 @@ export async function apiResourceHandler(req: Request, res: ExpressResponse) {
         res.json(result);
       }
     } catch (error) {
+      // A stale object version is expected under concurrent editing. Never
+      // log or return the attached latestObject, which can contain notes.
+      if (
+        toolName === "objects" && error instanceof Error &&
+        "code" in error && error.code === 409
+      ) {
+        span.setAttributes({ success: false, "http.status_code": 409 });
+        res.status(409).json({
+          success: false,
+          error: "Object was modified by another user",
+        });
+        return;
+      }
       console.error(`[apiResourceHandler] resource ${toolName} error:`, error);
       if (error instanceof Error && error.message === "Unauthorized") {
         return; // Already sent 401 response

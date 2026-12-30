@@ -36,15 +36,21 @@ test("regenerate a recording with notes and open a transcript citation", async (
   };
   let generated = false;
   let saved = false;
+  let conflicted = false;
   await page.route(BASE_URL + "/api/resource/*", async (route) => {
     const body = route.request().postDataJSON();
     const resource = route.request().url().split("/").at(-1);
     const send = (json: unknown) => route.fulfill({ json });
     if (resource === "objects" && body.action === "update") {
-      expect(body.version).toBe(3);
+      expect(body.version).toBe(conflicted ? 4 : 3);
       expect(body.field).toBe("summaries");
       expect(body.value.map((s: { text: string }) => s.text)).toEqual([old.text, next.text]);
       expect(body.value.map((s: { starred: boolean }) => s.starred)).toEqual([false, false]);
+      // An unrelated edit lands between clicking Save and the server write.
+      if (!conflicted) {
+        conflicted = true;
+        return route.fulfill({ status: 409, json: { error: "Object was modified" } });
+      }
       saved = true;
     }
     if (resource === "objects" && ["get", "update"].includes(body.action)) {
@@ -52,7 +58,8 @@ test("regenerate a recording with notes and open a transcript citation", async (
         _id: { $oid: id },
         name: "Оплата и релиз",
         isConversation: true,
-        version: saved ? 4 : generated ? 3 : 2,
+        version: saved ? 5 : conflicted ? 4 : generated ? 3 : 2,
+        details: conflicted ? "Правка из второй вкладки" : undefined,
         timeRanges: [{ start: date(), end: date(90000) }],
         summaries: generated ? [{ ...old, starred: !saved }, next] : [old],
         createdAt: date(),
@@ -162,6 +169,7 @@ test("regenerate a recording with notes and open a transcript citation", async (
   await page.getByRole("button", { name: "Previous summary" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => saved).toBe(true);
+  await expect(page.getByText("Правка из второй вкладки", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await expect(page.getByText(old.text, { exact: true }).first()).toBeVisible();
   await page.goto(href as string);
