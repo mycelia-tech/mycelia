@@ -194,4 +194,9 @@ it("never retries a server error as a version conflict", async () => {
   expect(result.current.pendingChanges.name).toBe("My draft");
   expect(result.current.saveError?.field).toBe("name");
   expect(result.current.saveError?.conflict).toBeUndefined();
+  const leaving = () =>
+    globalThis.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(leaving()).toBe(false);
+  act(() => result.current.discardEdit());
+  expect(leaving()).toBe(true);
 });

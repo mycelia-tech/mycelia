@@ -141,8 +141,8 @@ export function useObjectEdits(
       event.preventDefault();
       event.returnValue = true;
     };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    globalThis.addEventListener("beforeunload", warn);
+    return () => globalThis.removeEventListener("beforeunload", warn);
   }, [hasPendingChanges]);
 
   const pendingChanges = Object.fromEntries(
