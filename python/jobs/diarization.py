@@ -8,7 +8,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from bson import ObjectId
 
 from diarization_worker import (
@@ -82,8 +82,20 @@ class DiarizationJobData(BaseModel):
     diarizationServerUrl: Optional[str] = None
     campaignId: Optional[str] = None
     originalId: Optional[str] = None
+    dispatchOriginalId: Optional[str] = Field(default=None, pattern=r"^[a-fA-F0-9]{24}$")
+    dispatchToken: Optional[str] = Field(default=None, min_length=1, repr=False)
     routingContext: Optional[Dict[str, Any]] = None
     maxSequenceChunks: Optional[int] = Field(default=None, ge=1, le=32)
+
+    @model_validator(mode="after")
+    def validate_dispatch(self):
+        if (self.dispatchOriginalId is None) != (self.dispatchToken is None):
+            raise ValueError("Dispatch requires both a recording and a token")
+        if self.dispatchOriginalId is not None and (
+            self.mode != "missing" or self.originalId is not None
+        ):
+            raise ValueError("Dispatch is only available for archive diarization")
+        return self
 
 
 def is_diarization_route_enabled(provider_profile_id: Optional[str]) -> bool:
@@ -250,16 +262,68 @@ def process_diarization_job(
     data: DiarizationJobData,
     progress_callback: Callable[[Dict[str, Any]], None],
 ) -> Dict[str, Any]:
-    """
-    Process a diarization job for chunks within a time range.
-    
-    This job runs speaker diarization on audio chunks, combining them into
-    sequences and calling the diarization server to identify speakers.
-    """
+    """Keep cleanup active from dispatch handoff through cursor shutdown."""
+    held_leases: dict[str, RecordingLease] = {}
+    try:
+        return _run_diarization_job(job_id, data, progress_callback, held_leases)
+    finally:
+        # The lookahead executor has drained before returning to this scope.
+        if held_leases:
+            try:
+                release_recording_leases(
+                    list(held_leases.values()),
+                    resource_call=call_resource_once,
+                )
+            except Exception as exc:
+                logger.warning("Could not release recording leases: %s", exc)
+
+
+def _run_diarization_job(
+    job_id: str,
+    data: DiarizationJobData,
+    progress_callback: Callable[[Dict[str, Any]], None],
+    held_leases: dict[str, RecordingLease],
+) -> Dict[str, Any]:
     worker_id = diarization_claim_owner(job_id)
     started_at = time.monotonic()
     job_started_at = datetime.now().astimezone()
     logger.info(f"Starting diarization job {job_id}, worker={worker_id}")
+    runtime_token = job_token_var.get()
+    campaign_id = data.campaignId or f"diarization-{job_id}"
+    dispatch_id = None
+    initial_lease_seconds: dict[str, float] = {}
+    if data.dispatchOriginalId is not None:
+        if runtime_token is None:
+            raise ValueError("Dispatch requires an authenticated worker")
+        dispatch_id = ObjectId(data.dispatchOriginalId)
+        lease = acquire_recording_lease(
+            dispatch_id,
+            worker_id,
+            job_id=job_id,
+            dispatch_token=data.dispatchToken,
+            campaign_id=campaign_id,
+            run_id=data.runId,
+            route=data.diarizationServerUrl,
+            resource_call=call_resource_once,
+        )
+        if lease is None:
+            # A stale delivery must not scan another recording or mark the
+            # campaign complete while the current owner is still processing.
+            return {
+                "success": True,
+                "message": "Recording reservation expired or changed owner",
+                "campaignId": campaign_id,
+                "recordingLeaseBusyOriginals": 1,
+                "sequences_processed": 0,
+                "chunks_processed": 0,
+                "segments_created": 0,
+                "processed": 0,
+                "hasMore": False,
+                "errorCount": 0,
+                "errors": [],
+            }
+        held_leases[str(dispatch_id)] = lease
+        initial_lease_seconds[str(dispatch_id)] = time.monotonic() - started_at
     
     # Build filters from time range
     filters: Dict[str, Any] = {}
@@ -274,7 +338,6 @@ def process_diarization_job(
     
     logger.info(f"Filters: {filters}")
     
-    campaign_id = data.campaignId or f"diarization-{job_id}"
     campaign = _campaign_call({
         "action": "findOne",
         "collection": "diarization_campaigns",
@@ -384,7 +447,8 @@ def process_diarization_job(
         "estimatedBatches": estimated_batches,
     }, job_id=job_id)
     
-    if pending_count == 0:
+    # A fresh reservation takes precedence over a stale campaign estimate.
+    if pending_count == 0 and dispatch_id is None:
         final_empty_status = (
             "completed_with_errors" if cumulative_errors > 0 else "completed"
         )
@@ -628,9 +692,6 @@ def process_diarization_job(
             or sequences_processed >= effective_batch_size
         )
 
-    runtime_token = job_token_var.get()
-    held_leases: dict[str, RecordingLease] = {}
-    initial_lease_seconds: dict[str, float] = {}
     lease_lock = threading.Lock()
 
     # Production jobs reserve exactly one recording before constructing the
@@ -646,11 +707,15 @@ def process_diarization_job(
         emit_stopping("Route disabled; stopping before scanning for work")
         sequences: Any = ()
     elif runtime_token is not None:
-        selected_original_id: ObjectId | None = None
-        for candidate_original_id in get_diarization_recording_candidates(
-            filters=filters if filters else None,
-            include_diarized=building_generation,
-        ):
+        selected_original_id = dispatch_id
+        candidates = (
+            () if dispatch_id is not None
+            else get_diarization_recording_candidates(
+                filters=filters if filters else None,
+                include_diarized=building_generation,
+            )
+        )
+        for candidate_original_id in candidates:
             if is_job_cancelled():
                 cancelled = True
                 break
@@ -754,6 +819,8 @@ def process_diarization_job(
                 lease = held_leases.get(original_key)
                 lease_seconds = initial_lease_seconds.pop(original_key, 0.0)
             if lease is None:
+                if dispatch_id is not None:
+                    raise RuntimeError("Sequence outside the dispatched recording")
                 lease_started = time.monotonic()
                 lease = acquire_recording_lease(
                     candidate.original_id,
@@ -948,15 +1015,6 @@ def process_diarization_job(
         if prefetch_resource_session is not None:
             prefetch_resource_session.close()
         provider_session.close()
-        with lease_lock:
-            leases_to_release = list(held_leases.values())
-        try:
-            release_recording_leases(
-                leases_to_release,
-                resource_call=call_resource_once,
-            )
-        except Exception as exc:
-            logger.warning("Could not release recording leases: %s", exc)
     
     retryable_failure = any(
         bool(detail.get("retryable")) for detail in error_details

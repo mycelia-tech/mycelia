@@ -32,10 +32,13 @@ Deno.test("different queues share slots in FIFO order, including after a failed 
   await Promise.resolve();
   expect(order).toEqual([0, 1]);
   expect(pool.has("2")).toBe(true);
+  expect(pool.isWaiting("2")).toBe(true);
+  expect(pool.isWaiting("0")).toBe(false);
   expect(pool.elapsedMs("2", 0)).toBe(0);
   gates[1].resolve();
   await expect(jobs[1]).rejects.toThrow("failed");
   expect(order).toEqual([0, 1, 2]);
+  expect(pool.isWaiting("2")).toBe(false);
   expect(pool.elapsedMs("2", 0)).toBeLessThan(60_000);
   gates[0].resolve();
   await jobs[0];

@@ -231,6 +231,7 @@ export const zServerConfig = z.object({
   transcription: zTranscriptionProviderConfig.optional().nullable(),
   transcriptionProfiles: zTranscriptionProfilesConfig.optional().nullable(),
   diarizationProfiles: zDiarizationProfilesConfig.optional().nullable(),
+  diarizationMode: z.enum(["eco", "auto", "turbo"]).optional(),
   mediaKnowledge: zMediaKnowledgeConfig.optional().nullable(),
   externalServices: z.object({
     google: z.object({ enabled: z.boolean().default(false) }).default({

@@ -207,6 +207,8 @@ export class ConfigResource implements Resource<ConfigRequest, ConfigResponse> {
 
       // Validate the patched config
       const validatedConfig = zServerConfig.parse(updatedConfig);
+      const modeOnly = !path && Object.keys(updates).length === 1 &&
+        Object.hasOwn(updates, "diarizationMode");
       
       const mongoResource = defaultResourceManager.getResource("mongo", auth);
       await mongoResource({
@@ -214,10 +216,18 @@ export class ConfigResource implements Resource<ConfigRequest, ConfigResponse> {
         collection: "configs",
         query: { _id: SERVER_CONFIG_ID },
         update: {
-          $set: validatedConfig,
+          $set: modeOnly
+            ? { diarizationMode: validatedConfig.diarizationMode, updatedAt: validatedConfig.updatedAt }
+            : validatedConfig,
         },
         options: { upsert: true },
       });
+
+      if (modeOnly && !validatedConfig.workers?.diarization?.paused) {
+        void import("@/lib/jobs/trigger-manager.ts")
+          .then(({ triggerManager }) => triggerManager.triggerNow("diarization", "mode_changed"))
+          .catch((error) => console.warn("Diarization mode refill deferred", error));
+      }
 
       return {
         success: true,

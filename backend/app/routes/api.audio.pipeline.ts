@@ -368,6 +368,7 @@ interface PipelineStats {
 export interface DiarizationCampaignSummary {
   campaignId: string;
   status: string;
+  nextRetryAt?: Date;
   updatedAt?: Date;
   processedChunks: number;
   totalChunks: number | null;
@@ -467,6 +468,7 @@ export async function getDiarizationCampaignSummary(
         projection: {
           campaignId: 1,
           status: 1,
+          nextRetryAt: 1,
           updatedAt: 1,
           processedChunks: 1,
           totalChunks: 1,
@@ -694,6 +696,9 @@ export async function getDiarizationCampaignSummary(
   return {
     campaignId: campaign.campaignId,
     status: typeof campaign.status === "string" ? campaign.status : "unknown",
+    nextRetryAt: campaign.nextRetryAt instanceof Date
+      ? campaign.nextRetryAt
+      : undefined,
     updatedAt: campaign.updatedAt instanceof Date
       ? campaign.updatedAt
       : undefined,

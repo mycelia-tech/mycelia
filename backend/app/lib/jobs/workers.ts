@@ -38,6 +38,10 @@ import {
 } from "./timeline-campaign-recovery.ts";
 import { triggerManager } from "./trigger-manager.ts";
 import { isSttProviderFailure } from "@/lib/transcription/provider-backoff.ts";
+import {
+  NoRecordingAvailable,
+  releaseQueuedRecording,
+} from "./diarization-dispatch.ts";
 import { reconcileAutomaticTimelineDensity } from "./timeline-density-maintenance.ts";
 
 const workers = new Map<string, Worker>();
@@ -49,7 +53,7 @@ let diarizatorRefillRunning = false;
 const PROVIDER_FAILURE_PATTERN =
   /LLM API error|Failed to call resource llm|LLM_EMPTY_RESPONSE|LLM_INVALID_RESPONSE|No healthy (LLM|STT|provider)|error sending request|Connection refused|ECONNREFUSED|fetch failed/i;
 
-function requestDiarizatorPoolRefill(reason: string): void {
+export function requestDiarizatorPoolRefill(reason: string): void {
   pendingDiarizatorRefillReasons.add(reason);
   if (diarizatorRefillScheduled || diarizatorRefillRunning) return;
   diarizatorRefillScheduled = true;
@@ -234,6 +238,11 @@ export async function startWorkers() {
         query: { _id: new ObjectId(jobId) },
         options: { limit: 1 },
       });
+      if (jobType === "diarization") {
+        await releaseQueuedRecording(mongo, jobId).catch((error) =>
+          console.warn("[diarization] Failed job lease will expire", error)
+        );
+      }
       if (existingJobs[0]?.state === "cancelled") {
         console.log(
           `[${jobType}] Job ${jobId} was cancelled; preserving cancelled state after worker exit`,
@@ -309,8 +318,14 @@ export async function startWorkers() {
       });
     });
 
-    events.on("removed", ({ jobId, prev }) => {
+    events.on("removed", async ({ jobId, prev }) => {
       if (!isDiarizatorRoutedJobType(jobType)) return;
+      if (jobType === "diarization") {
+        const mongo = getMongoResource(await getServerAuth());
+        await releaseQueuedRecording(mongo, jobId).catch((error) =>
+          console.warn("[diarization] Removed job lease will expire", error)
+        );
+      }
       console.info(
         `[${jobType}] Job ${jobId} was removed from queue (prev: ${prev})`,
       );
@@ -421,6 +436,16 @@ export async function startWorkers() {
             );
           }
         } catch (error) {
+          if (error instanceof NoRecordingAvailable) {
+            // The previous lane may have finished the last independent source.
+            // Existing reservations will wake the campaign on completion.
+            requestDiarizatorPoolRefill("archive.waiting");
+            void triggerManager.triggerNow(
+              "speakerIdentity",
+              `diarization.completed:${job.id}`,
+            );
+            return;
+          }
           try {
             const auth = await getServerAuth();
             const mongo = await getMongoResource(auth);

@@ -128,6 +128,7 @@ class DiarizationRuntimeTest(TestCase):
     def test_bounded_resource_call_uses_one_short_attempt(self):
         session = requests.Session()
         with (
+            patch.dict("os.environ", {"MYCELIA_URL": "https://mycelia.invalid"}),
             patch("lib.resources.ensure_authorized"),
             patch("lib.resources.get_session", return_value=session),
             patch.object(
@@ -198,6 +199,40 @@ class DiarizationRuntimeTest(TestCase):
             )
 
         self.assertIsNone(lease)
+
+    def test_dispatch_exchanges_only_live_job_reservation_without_upsert(self):
+        original_id = ObjectId()
+
+        def resource(_name, request):
+            update = request["update"]["$set"]
+            self.assertEqual(request["collection"], DIARIZATION_RECORDING_LEASE_COLLECTION)
+            self.assertEqual(request["action"], "findOneAndUpdate")
+            self.assertFalse(request["options"]["upsert"])
+            self.assertEqual(request["query"], {
+                "_id": original_id,
+                "owner": "dispatch:job-1",
+                "jobId": "job-1",
+                "token": "reserved-token",
+                "expiresAt": {"$gt": update["updatedAt"]},
+            })
+            self.assertEqual(update["owner"], "worker-1")
+            self.assertNotEqual(update["token"], "reserved-token")
+            self.assertEqual(
+                update["expiresAt"] - update["updatedAt"],
+                timedelta(seconds=DIARIZATION_RECORDING_LEASE_SECONDS),
+            )
+            return update
+
+        lease = acquire_recording_lease(
+            original_id,
+            "worker-1",
+            job_id="job-1",
+            dispatch_token="reserved-token",
+            resource_call=resource,
+        )
+        self.assertEqual(lease.owner, "worker-1")
+        self.assertEqual(lease.original_id, original_id)
+        self.assertNotEqual(lease.token, "reserved-token")
 
     def test_conflict_response_means_active_recording_lease_is_busy(self):
         response = requests.Response()

@@ -130,6 +130,7 @@ import { classifyJobFailure, JobErrorStats } from "@/components/JobErrorStats";
 import { toast } from "sonner";
 import { useActionDialog } from "@/components/ActionDialogProvider";
 import { DiarizationLaunchDialog } from "@/components/DiarizationLaunchDialog";
+import type { DiarizationSchedulerStatus } from "@/components/DiarizationScheduler";
 import {
   SpeakerIdentityLaunchDialog,
 } from "@/components/SpeakerIdentityLaunchDialog";
@@ -430,6 +431,7 @@ function getJobInferenceFacets(job: JobInfo): {
 }
 
 type InferenceRoutingConfig = {
+  diarizationMode?: DiarizationSchedulerStatus["mode"];
   llmProfiles?: {
     activeProfileId?: string;
     profiles: LlmProfile[];
@@ -5084,6 +5086,20 @@ export default function JobsPage() {
                                       </span>
                                     </span>
                                   </button>
+                                  {worker.type === "diarization" && (
+                                    <Link
+                                      to="/audio/pipeline"
+                                      className="text-xs text-primary hover:underline"
+                                    >
+                                      Diarization mode
+                                      {inferenceRoutingConfig
+                                        ?.diarizationMode && (
+                                        <span className="capitalize">
+                                          {` · ${inferenceRoutingConfig.diarizationMode}`}
+                                        </span>
+                                      )}
+                                    </Link>
+                                  )}
                                 </TableCell>
                                 {showWorkerAdvanced && (
                                   <TableCell className="py-1">

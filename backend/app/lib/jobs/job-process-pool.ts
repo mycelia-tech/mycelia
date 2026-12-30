@@ -61,6 +61,11 @@ export class JobProcessPool {
     return this.jobs.has(id);
   }
 
+  isWaiting(id: string): boolean {
+    const entry = this.jobs.get(id);
+    return entry !== undefined && entry.startedAt === undefined;
+  }
+
   elapsedMs(id: string, queueStart: number, now = Date.now()): number {
     const job = this.jobs.get(id);
     if (!job) return now - queueStart;

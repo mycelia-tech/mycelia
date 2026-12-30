@@ -165,6 +165,9 @@ Deno.test(
       rateStatus: "warming",
     });
     expect(data.jobs.available).toBe(true);
+    expect(data.scheduler).toMatchObject({ mode: "auto", running: 0 });
+    expect(typeof data.scheduler.limit).toBe("number");
+    expect(typeof data.scheduler.reason).toBe("string");
     expect(typeof data.jobs.active).toBe("number");
     expect(typeof data.capacity.enabledSlots).toBe("number");
   }),

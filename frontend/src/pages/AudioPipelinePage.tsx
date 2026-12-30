@@ -44,6 +44,10 @@ import {
 } from "lucide-react";
 import { ServiceHealthBanner } from "@/components/ServiceHealthBanner";
 import { AudioOperationsCard } from "@/components/AudioOperationsCard";
+import {
+  DiarizationScheduler,
+  type DiarizationSchedulerStatus,
+} from "@/components/DiarizationScheduler";
 import { VoiceIdentityStatusCard } from "@/components/VoiceIdentityStatusCard";
 import { useActionDialog } from "@/components/ActionDialogProvider";
 import {
@@ -202,6 +206,7 @@ interface DiarizationCampaignStats {
 interface DiarizationLiveStatus {
   checkedAt: Date;
   warnings: string[];
+  scheduler?: DiarizationSchedulerStatus | null;
   campaign: DiarizationCampaignStats | null;
   jobs: {
     available: boolean;
@@ -938,6 +943,13 @@ export default function AudioPipelinePage() {
         </Button>
       </div>
 
+      {liveStatusQuery.data?.scheduler && (
+        <DiarizationScheduler
+          status={liveStatusQuery.data.scheduler}
+          checkedAt={liveStatusQuery.data.checkedAt}
+          stale={liveStatusQuery.isError}
+        />
+      )}
       <AudioOperationsCard onCalculate={refetch} calculating={isFetching} />
 
       <details
@@ -1190,7 +1202,7 @@ export default function AudioPipelinePage() {
                           "text-foreground",
                         ],
                         [
-                          "Active / queued",
+                          "Active / queued jobs",
                           liveDiarizationJobs?.available
                             ? `${activeDiarizationJobs ?? 0} / ${
                               queuedDiarizationJobs ?? 0
@@ -1245,14 +1257,9 @@ export default function AudioPipelinePage() {
                         </Link>
                       </div>
                       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                        A campaign is one durable historical backfill, not one
-                        container or one job. Each bounded job keeps this ID; a
-                        successful job schedules the next batch, while the
-                        five-minute watchdog resumes the same campaign after a
-                        broken chain. In Jobs, Pause prevents new batches and
-                        lets active work finish; Resume continues this campaign.
-                        Route switches and slot counts control how many jobs run
-                        in parallel.
+                        Pause in Jobs lets active work finish. Resume continues
+                        the same campaign. Active jobs can include tasks waiting
+                        for a local process slot.
                       </p>
                     </div>
                   </>

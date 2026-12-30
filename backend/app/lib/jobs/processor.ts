@@ -9,6 +9,13 @@ import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { assertJobServicesHealthy } from "./service-health.ts";
 import { getJobTimeoutMinutes, getJobTimeoutMs } from "./job-timeouts.ts";
 import { isCancelledJobRecord } from "./job-state.ts";
+import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
+import {
+  archiveLimit,
+  isArchiveDiarization,
+  releaseRecording,
+  reserveRecording,
+} from "./diarization-dispatch.ts";
 import { deferInProgressMediaEventJob } from "./media-event-in-progress-delay.ts";
 import {
   jobProcessLimit,
@@ -32,6 +39,10 @@ export function jobExecutionElapsedMs(
   queueStart: number,
 ): number {
   return processPool.elapsedMs(jobId, queueStart);
+}
+
+export function isWaitingForProcess(jobId: string): boolean {
+  return processPool.isWaiting(jobId);
 }
 
 export function cancelRunningJob(jobId: string): boolean {
@@ -61,9 +72,6 @@ async function executeJob(
   signal: AbortSignal,
 ): Promise<JobResult> {
   const jobType = job.data.type;
-  const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
-  const capability = jobRegistry.getOrThrow(jobType);
-
   const cancellationMongo = await getMongoResource(await getServerAuth());
   const cancellationRecord = await cancellationMongo({
     action: "findOne",
@@ -89,6 +97,56 @@ async function executeJob(
   const mergedJobData = { ...job.data };
   fillWorkerDefaults(mergedJobData, defaultOverrides, "execute");
 
+  if (!isArchiveDiarization(mergedJobData)) {
+    return await launchJob(job, signal, mergedJobData, cancellationMongo);
+  }
+
+  // Also cover legacy jobs, retries, delayed admission and work that waited
+  // longer than its initial lease for a local process slot.
+  const config = await getServerConfig();
+  const lease = await reserveRecording(
+    cancellationMongo,
+    mergedJobData,
+    job.id!,
+    "dispatch",
+    archiveLimit(
+      config.diarizationMode,
+      config.workers?.diarization?.concurrency,
+    ),
+  );
+  if (!lease) {
+    return {
+      success: true,
+      processed: 0,
+      hasMore: false,
+      message: "No independent recording available at dispatch",
+    };
+  }
+  try {
+    // Only the child receives the token. Never persist it in BullMQ, the job
+    // history or a continuation, or turn archive work into a targeted job.
+    return await launchJob(job, signal, {
+      ...mergedJobData,
+      dispatchOriginalId: lease.originalId.toHexString(),
+      dispatchToken: lease.token,
+    }, cancellationMongo);
+  } finally {
+    // Python rotates the token before processing and releases its own lease.
+    await releaseRecording(cancellationMongo, lease).catch((error) => {
+      console.warn("[diarization] Dispatch cleanup deferred to expiry", error);
+    });
+  }
+}
+
+async function launchJob(
+  job: Job<JobData>,
+  signal: AbortSignal,
+  mergedJobData: JobData,
+  cancellationMongo: ReturnType<typeof getMongoResource>,
+): Promise<JobResult> {
+  const jobType = job.data.type;
+  const jobTimeoutMs = getJobTimeoutMs(jobType, job.data);
+  const capability = jobRegistry.getOrThrow(jobType);
   const policies = [
     ...(capability.manifest.policies || []),
     { resource: `jobs/${job.id}`, action: "progressUpdate", effect: "allow" },

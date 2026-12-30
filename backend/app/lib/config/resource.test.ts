@@ -86,6 +86,29 @@ Deno.test(
 );
 
 Deno.test(
+  "diarization mode patches preserve worker pause and concurrency",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
+    const resource = await getConfigResource(admin);
+    const worker = { concurrency: 3, paused: true };
+    await resource({
+      action: "patch",
+      path: "workers.diarization",
+      updates: worker,
+    });
+    for (const mode of ["eco", "turbo", "auto"]) {
+      await resource({ action: "patch", updates: { diarizationMode: mode } });
+      expect(await resource({ action: "get" })).toMatchObject({
+        diarizationMode: mode,
+        workers: { diarization: worker },
+      });
+    }
+    await expect(
+      resource({ action: "patch", updates: { diarizationMode: "invalid" } }),
+    ).rejects.toThrow();
+  }),
+);
+
+Deno.test(
   "patch config with nested path",
   withFixtures(["Admin", "Mongo"], async (admin: Auth) => {
     const configResource = await getConfigResource(admin);

@@ -2,9 +2,12 @@ import type { Request, Response } from "express";
 import { EJSON } from "bson";
 import { authenticateOr401 } from "@/lib/auth/core.server.ts";
 import { getMongoResource } from "@/lib/mongo/core.server.ts";
-import { getQueue } from "@/lib/jobs/queue.ts";
+import { getDiarizatorProviderLoad, getQueue } from "@/lib/jobs/queue.ts";
 import { getExternalServicesHealth } from "@/lib/jobs/service-health.ts";
 import { getWorkerRuntimeStatus } from "@/lib/jobs/workers.ts";
+import { isWaitingForProcess } from "@/lib/jobs/processor.ts";
+import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
+import { getSchedulerStatus } from "@/lib/jobs/diarization-scheduler.ts";
 import {
   DIARIZATION_RATE_WINDOW_SECONDS,
   type DiarizationCampaignSummary,
@@ -155,6 +158,26 @@ export async function apiAudioPipelineLiveHandler(
   const mongo = getMongoResource(auth);
   const warnings: string[] = [];
   const checkedAt = new Date();
+  const schedulerPromise = Promise.all(
+    [
+      getServerConfig(),
+      getQueue("diarization").isPaused(),
+      getDiarizatorProviderLoad(),
+      mongo({
+        action: "find",
+        collection: "diarization_recording_leases",
+        query: { expiresAt: { $gt: checkedAt } },
+        options: {
+          projection: { _id: 0, jobId: 1, owner: 1 },
+          limit: 64,
+          maxTimeMS: 1_000,
+        },
+      }) as Promise<Array<{ jobId: string; owner: string }>>,
+    ] as const,
+  ).catch(() => {
+    warnings.push("Diarization scheduler status unavailable");
+    return null;
+  });
 
   const campaignPromise = getDiarizationCampaignSummary(mongo).catch(
     (error: unknown) => {
@@ -281,6 +304,7 @@ export async function apiAudioPipelineLiveHandler(
     capacityPromise,
     persistedJobsPromise,
   ]);
+  const schedulerData = await schedulerPromise;
   const liveIds = new Set(queue.jobs.map((job) => String(job.id)));
   const stalePersistedJobs =
     persistedJobs.filter((job) => !liveIds.has(String(job._id))).length;
@@ -294,6 +318,26 @@ export async function apiAudioPipelineLiveHandler(
   res.json(EJSON.serialize({
     checkedAt,
     warnings,
+    scheduler: schedulerData && getSchedulerStatus({
+      config: schedulerData[0],
+      paused: schedulerData[1],
+      leases: schedulerData[3],
+      activeIds: queue.available
+        ? queue.jobs.flatMap((job) =>
+          job.state === "active" && job.id ? [job.id] : []
+        )
+        : null,
+      providerBusy: capacity.routes.length > 0 && !capacity.routes.some(
+        (route) =>
+          route.enabled && route.status === "healthy" && route.id &&
+          (schedulerData[2][route.id] ?? 0) < route.concurrency,
+      ),
+      queued: (queue.waiting ?? 0) + (queue.delayed ?? 0),
+      healthySlots: capacity.healthySlots,
+      nextRetryAt: campaign?.nextRetryAt,
+      checkedAt,
+      isWaitingForProcess,
+    }),
     campaign: campaignWithLiveRate,
     jobs: {
       available: queue.available,

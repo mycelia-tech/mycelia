@@ -1,0 +1,238 @@
+import { ObjectId } from "bson";
+import type { getMongoResource } from "@/lib/mongo/core.server.ts";
+import type { JobData } from "./types.ts";
+import { jobProcessLimit } from "./job-process-pool.ts";
+import { normalizeWorkerConcurrency } from "./worker-concurrency.ts";
+
+type Mongo = ReturnType<typeof getMongoResource>;
+export type DiarizationMode = "eco" | "auto" | "turbo";
+
+const collection = "diarization_recording_leases";
+const reservationMs = 120_000;
+
+interface Reservation {
+  originalId: ObjectId;
+  owner: string;
+  token: string;
+}
+
+interface ActiveLease {
+  _id: ObjectId;
+  jobId: string;
+  owner: string;
+  token: string;
+}
+
+export function isArchiveDiarization(data: JobData): boolean {
+  return data.type === "diarization" && !data.originalId &&
+    (data.mode === undefined || data.mode === "missing");
+}
+
+export function archiveLimit(
+  mode: DiarizationMode = "auto",
+  concurrency: unknown,
+  localLimit = jobProcessLimit(
+    Deno.env.get("JOB_PROCESS_LIMIT"),
+    Deno.env.get("APP_MODE"),
+  ),
+): number {
+  const maximum = normalizeWorkerConcurrency("diarization", concurrency);
+  if (mode === "eco") return 1;
+  if (!localLimit) return maximum;
+  const budget = mode === "auto" ? Math.max(1, localLimit - 1) : localLimit;
+  return Math.min(maximum, budget);
+}
+
+/** Normal backpressure at admission. No job was persisted or submitted. */
+export class NoRecordingAvailable extends Error {
+  constructor() {
+    super("No free diarization recording");
+  }
+}
+
+function readyQuery(data: JobData, now: Date) {
+  const start: Record<string, Date> = {};
+  if (data.start) start.$gte = new Date(data.start as string);
+  if (data.end) start.$lte = new Date(data.end as string);
+  if (data.cursor) start.$gt = new Date(data.cursor as string);
+  return {
+    "vad.has_speech": true,
+    diarized_at: null,
+    processing_by: null,
+    "diarizationFailure.status": { $ne: "needs_attention" },
+    "diarizationFailure.retryAt": { $not: { $gt: now } },
+    ...(Object.keys(start).length ? { start } : {}),
+  };
+}
+
+// Match the Python cursor's lower-bound proof. The backlog index rules out
+// a long prefix of retries without hydrating chunks. Its order is by retry
+// state first, so a first hit alone does not establish the oldest start.
+async function nextRecording(
+  mongo: Mongo,
+  ready: ReturnType<typeof readyQuery>,
+  excluded: ObjectId[],
+): Promise<ObjectId | undefined> {
+  const query = {
+    ...ready,
+    original_id: { $type: "objectId", $nin: excluded },
+  };
+  let earliest: Date | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const hit = await mongo({
+      action: "findOne",
+      collection: "audio_chunks",
+      query: earliest
+        ? { ...query, start: { ...ready.start, $lt: earliest } }
+        : query,
+      options: {
+        projection: { _id: 0, start: 1 },
+        hint: "audio_chunks_diarization_ready_backlog_v1",
+        maxTimeMS: 5_000,
+      },
+    });
+    if (!hit) {
+      if (!earliest) return;
+      query.start = { ...ready.start, $gte: earliest };
+      break;
+    }
+    if (!(hit.start instanceof Date)) break;
+    earliest = hit.start;
+  }
+  const next = await mongo({
+    action: "findOne",
+    collection: "audio_chunks",
+    query,
+    options: {
+      projection: { _id: 0, original_id: 1 },
+      hint: "audio_chunks_diarization_pending_v2",
+      sort: { start: 1 },
+      maxTimeMS: 5_000,
+    },
+  });
+  return next?.original_id;
+}
+
+export async function releaseRecording(mongo: Mongo, lease: Reservation) {
+  await mongo({
+    action: "deleteOne",
+    collection,
+    query: { _id: lease.originalId, owner: lease.owner, token: lease.token },
+  });
+}
+
+export async function releaseQueuedRecording(mongo: Mongo, jobId: string) {
+  await mongo({
+    action: "deleteOne",
+    collection,
+    query: { jobId, owner: "queued:" + jobId },
+  });
+}
+
+/** A failed or ambiguous enqueue may only release its own unadopted lease. */
+export async function enqueueReservedRecording<T>(
+  mongo: Mongo,
+  data: JobData,
+  jobId: string,
+  limit: number,
+  commit: () => Promise<T>,
+): Promise<T> {
+  const lease = await reserveRecording(mongo, data, jobId, "queued", limit);
+  if (!lease) throw new NoRecordingAvailable();
+  try {
+    return await commit();
+  } catch (error) {
+    await releaseRecording(mongo, lease);
+    throw error;
+  }
+}
+
+/**
+ * Reserve under the shared route admission lock. Only Mongo sees the queued
+ * token. At the process boundary rotate it again, including on redelivery.
+ * A delayed job whose reservation expired can pick another eligible source.
+ */
+export async function reserveRecording(
+  mongo: Mongo,
+  data: JobData,
+  jobId: string,
+  phase: "queued" | "dispatch",
+  limit: number,
+): Promise<Reservation | null> {
+  const now = new Date();
+  const active: ActiveLease[] = await mongo({
+    action: "find",
+    collection,
+    query: { expiresAt: { $gt: now } },
+    options: {
+      projection: { _id: 1, jobId: 1, owner: 1, token: 1 },
+      maxTimeMS: 2_000,
+    },
+  });
+  const own = active.find((lease) => lease.jobId === jobId);
+  if (own && (phase !== "dispatch" || own.owner !== "queued:" + jobId)) {
+    return null;
+  }
+  const owner = phase + ":" + jobId;
+  const token = crypto.randomUUID();
+  const update = {
+    $set: {
+      owner,
+      token,
+      jobId,
+      campaignId: data.campaignId ?? null,
+      expiresAt: new Date(now.getTime() + reservationMs),
+      updatedAt: now,
+    },
+  };
+  const ready = readyQuery(data, now);
+  if (own) {
+    const candidate = await mongo({
+      action: "findOne",
+      collection: "audio_chunks",
+      query: { ...ready, original_id: own._id },
+      options: { projection: { _id: 1 }, maxTimeMS: 5_000 },
+    });
+    if (candidate && active.length <= limit) {
+      const renewed = await mongo({
+        action: "findOneAndUpdate",
+        collection,
+        query: {
+          _id: own._id,
+          owner: own.owner,
+          token: own.token,
+          jobId,
+          expiresAt: { $gt: new Date() },
+        },
+        update,
+        options: { returnDocument: "after" },
+      });
+      return renewed ? { originalId: own._id, owner, token } : null;
+    }
+    await releaseRecording(mongo, { ...own, originalId: own._id });
+  }
+
+  // Exclude entire recordings in the index lookup. A long first recording
+  // must not hide later independent work behind a fixed page of chunks.
+  const excluded = active.filter((lease) => lease !== own).map((l) => l._id);
+  while (excluded.length < limit) {
+    const originalId = await nextRecording(mongo, ready, excluded);
+    if (!originalId) return null;
+    const doc = await mongo({
+      action: "findOneAndUpdate",
+      collection,
+      query: { _id: originalId, expiresAt: { $lte: now } },
+      update: { ...update, $setOnInsert: { createdAt: now } },
+      options: { upsert: true, returnDocument: "after" },
+    });
+    if (doc instanceof Response) {
+      // MongoResource maps only a duplicate lease _id to a 409.
+      if (doc.status !== 409) throw new Error("Recording reservation failed");
+      excluded.push(originalId);
+      continue;
+    }
+    if (doc?.token !== token) throw new Error("Recording reservation lost");
+    return { originalId, owner, token };
+  }
+  return null;
+}

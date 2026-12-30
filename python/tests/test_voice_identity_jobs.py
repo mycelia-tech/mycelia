@@ -637,9 +637,100 @@ class DiarizationJobTest(TestCase):
             1,
         )
 
+    def test_dispatch_requires_paired_fields_and_archive_mode(self):
+        recording = str(ObjectId())
+        dispatch = {"dispatchOriginalId": recording, "dispatchToken": "reserve"}
+        for invalid in (
+            {"dispatchOriginalId": recording},
+            {"dispatchToken": "reserve"},
+            {**dispatch, "dispatchOriginalId": "invalid"},
+            {**dispatch, "dispatchToken": ""},
+            {**dispatch, "originalId": recording},
+            {**dispatch, "mode": "build_generation"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                DiarizationJobData(**invalid)
+
+    def test_lost_dispatch_does_not_scan_fallback_or_complete_campaign(self):
+        data = DiarizationJobData(
+            campaignId="campaign",
+            dispatchOriginalId=str(ObjectId()),
+            dispatchToken="old-token",
+        )
+        token_ref = job_token_var.set("job-jwt")
+        self.addCleanup(job_token_var.reset, token_ref)
+        with (
+            patch("jobs.diarization.call_resource_once", return_value=None) as call,
+            patch("jobs.diarization._campaign_call") as campaign,
+            patch("jobs.diarization.get_diarization_recording_candidates") as candidates,
+            patch("jobs.diarization.get_diarization_sequences") as sequences,
+        ):
+            result = process_diarization_job("job-1", data, Mock())
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args[1]["query"]["token"], "old-token")
+        campaign.assert_not_called()
+        candidates.assert_not_called()
+        sequences.assert_not_called()
+        self.assertEqual(result["recordingLeaseBusyOriginals"], 1)
+        self.assertEqual(result["processed"], 0)
+        self.assertFalse(result["hasMore"])
+
+    def test_dispatch_scopes_cursor_and_releases_adopted_token_on_setup_error(self):
+        original = ObjectId()
+        start = datetime(2026, 8, 18, 8, 0, tzinfo=UTC)
+        data = DiarizationJobData(
+            start=start,
+            campaignId="campaign",
+            dispatchOriginalId=str(original),
+            dispatchToken="reserved",
+        )
+        token_ref = job_token_var.set("job-jwt")
+        self.addCleanup(job_token_var.reset, token_ref)
+        adopted = {}
+
+        def resource(_name, request):
+            if request["action"] == "findOneAndUpdate":
+                adopted.update(request["update"]["$set"])
+                return adopted
+            return {"deletedCount": 1}
+
+        with (
+            patch("jobs.diarization.call_resource_once", side_effect=resource) as call,
+            patch("jobs.diarization._campaign_call", return_value={"totalChunks": 0}),
+            patch("jobs.diarization._initialize_campaign") as initialize,
+            patch("jobs.diarization.get_diarization_recording_candidates") as candidates,
+            patch("jobs.diarization.get_diarization_sequences", return_value=iter(())) as scan,
+            patch("jobs.diarization.get_speaker_profiles_snapshot", side_effect=RuntimeError("setup")),
+            self.assertRaisesRegex(RuntimeError, "setup"),
+        ):
+            process_diarization_job("job-1", data, Mock())
+        candidates.assert_not_called()
+        self.assertEqual(scan.call_args.kwargs["filters"], {
+            "start": {"$gte": start},
+            "original_id": original,
+        })
+        self.assertIsNone(initialize.call_args.args[1]["originalId"])
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args.args[1]["query"]["$or"], [{
+            "_id": original,
+            "owner": diarization_claim_owner("job-1"),
+            "token": adopted["token"],
+        }])
+
     def test_job_reserves_one_free_recording_before_opening_sequence_cursor(self):
+        self._check_recording_selection(dispatched=False)
+
+    def test_dispatch_reuses_its_lease_for_inference_and_skips_discovery(self):
+        self._check_recording_selection(dispatched=True)
+
+    def _check_recording_selection(self, *, dispatched):
         busy_original_id = ObjectId()
         selected_original_id = ObjectId()
+        data = DiarizationJobData(
+            limit=1,
+            dispatchOriginalId=str(selected_original_id) if dispatched else None,
+            dispatchToken="reservation" if dispatched else None,
+        )
         base = datetime(2026, 8, 18, 8, 0, tzinfo=UTC)
         sequence = DiarizationSequence(
             original_id=selected_original_id,
@@ -679,7 +770,7 @@ class DiarizationJobTest(TestCase):
                 patch(
                     "jobs.diarization.get_diarization_recording_candidates",
                     return_value=iter([busy_original_id, selected_original_id]),
-                ),
+                ) as candidates,
                 patch(
                     "jobs.diarization.get_diarization_sequences",
                     return_value=iter([sequence]),
@@ -696,7 +787,7 @@ class DiarizationJobTest(TestCase):
                 ),
                 patch(
                     "jobs.diarization.acquire_recording_lease",
-                    side_effect=[None, lease],
+                    side_effect=[lease] if dispatched else [None, lease],
                 ) as acquire,
                 patch(
                     "jobs.diarization.renew_recording_lease",
@@ -718,20 +809,26 @@ class DiarizationJobTest(TestCase):
             ):
                 result = process_diarization_job(
                     "job-recording-selection",
-                    DiarizationJobData(limit=1),
+                    data,
                     lambda _progress: None,
                 )
         finally:
             job_cancel_event_var.reset(cancel_ref)
             job_token_var.reset(token_ref)
 
-        self.assertEqual(acquire.call_count, 2)
+        if dispatched:
+            candidates.assert_not_called()
+            acquire.assert_called_once()
+            self.assertEqual(acquire.call_args.kwargs["dispatch_token"], "reservation")
+            self.assertEqual(acquire.call_args.args[0], selected_original_id)
+        else:
+            self.assertEqual(acquire.call_count, 2)
         self.assertEqual(
             get_sequences.call_args.kwargs["filters"],
             {"original_id": selected_original_id},
         )
         self.assertEqual(result["successfulSequences"], 1)
-        self.assertEqual(result["recordingLeaseBusyOriginals"], 1)
+        self.assertEqual(result["recordingLeaseBusyOriginals"], 0 if dispatched else 1)
         self.assertEqual(result["recordingLeaseSkippedSequences"], 0)
         self.assertEqual(result["skippedSequences"], 0)
 

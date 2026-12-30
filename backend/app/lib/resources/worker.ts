@@ -28,6 +28,7 @@ import { diarizationCampaignIdForJob } from "@/lib/jobs/job-state.ts";
 import {
   cancelActiveWorkerJob,
   getWorkerRuntimeStatus,
+  requestDiarizatorPoolRefill,
   setWorkerRuntimeConcurrency,
 } from "@/lib/jobs/workers.ts";
 import {
@@ -4008,6 +4009,7 @@ export class JobsResource implements Resource<WorkerProgressRequest, any> {
       throw error;
     }
 
+    if (workerType === "diarization") requestDiarizatorPoolRefill("resumed");
     return { success: true, workerType, paused: false };
   }
 
@@ -4056,6 +4058,7 @@ export class JobsResource implements Resource<WorkerProgressRequest, any> {
       }
       throw error;
     }
+    if (types.includes("diarization")) requestDiarizatorPoolRefill("resumed");
     return { success: true, resumedWorkers: types, workers };
   }
 

@@ -851,13 +851,20 @@ already in flight may finish, but the active batch checks the saved route before
 each following sequence and stops before making another request. The route
 toggle does not stop the diarizator container or remote server process.
 
-When historical diarization work exists, the automatic trigger treats the
-pending check as a boolean and immediately fills every free healthy provider
-slot. A six-route pool therefore starts up to six independent jobs without a
-five-minute one-at-a-time ramp.
+Historical diarization reserves a different recording for each automatic job
+before queuing it. With three available slots, three independent recordings
+can start together. A single recording uses one slot even if it contains
+thousands of chunks. Completion immediately opens the slot for other work.
 
-Historical workers take an expiring recording-level lease before hydrating
-audio. Set `DIARIZATION_PREFETCH_SEQUENCES=1` only after the lease metrics show
+**Audio Pipeline → Diarization** shows how many recordings Python is
+processing, the current limit, and why work is waiting. Choose **Eco** for
+one recording at a time, **Auto** (default) to leave one local process slot
+for other work when the process pool is bounded, or **Turbo** to use the
+full pool. Worker concurrency and healthy provider slots cap every mode.
+Mode changes apply to new work. Running jobs finish and a paused worker
+stays paused. **Jobs** links back to these controls.
+
+Set `DIARIZATION_PREFETCH_SEQUENCES=1` only after the lease metrics show
 low contention; it keeps exactly one decoded lookahead WAV and never overlaps
 provider POST requests within a job.
 

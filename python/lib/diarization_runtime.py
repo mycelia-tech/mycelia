@@ -121,6 +121,7 @@ def acquire_recording_lease(
     *,
     token: Optional[str] = None,
     job_id: Optional[str] = None,
+    dispatch_token: Optional[str] = None,
     campaign_id: Optional[str] = None,
     run_id: Optional[str] = None,
     route: Optional[str] = None,
@@ -129,25 +130,36 @@ def acquire_recording_lease(
 ) -> Optional[RecordingLease]:
     """Atomically acquire an original-wide diarization lease.
 
-    An active lease owned by another token makes the upsert collide with the
-    document's deterministic _id. Only that duplicate-key outcome means busy;
-    connectivity and authorization failures must remain visible.
+    Legacy workers can claim a missing or expired lease. A dispatched worker
+    can only exchange its own live reservation for a fresh execution token.
     """
     now = datetime.now(tz=UTC)
     lease_token = token or uuid.uuid4().hex
     expires_at = _lease_expiry(now, minimum_seconds)
     invoke_resource = resource_call or call_resource
+    if dispatch_token is not None:
+        if not job_id or not dispatch_token:
+            raise ValueError("A dispatch reservation requires a job ID and token")
+        query = {
+            "_id": original_id,
+            "owner": f"dispatch:{job_id}",
+            "jobId": job_id,
+            "token": dispatch_token,
+            "expiresAt": {"$gt": now},
+        }
+    else:
+        query = {
+            "_id": original_id,
+            "$or": [
+                {"owner": owner, "token": lease_token},
+                {"expiresAt": {"$lte": now}},
+            ],
+        }
     try:
         doc = invoke_resource("mongo", {
             "action": "findOneAndUpdate",
             "collection": DIARIZATION_RECORDING_LEASE_COLLECTION,
-            "query": {
-                "_id": original_id,
-                "$or": [
-                    {"owner": owner, "token": lease_token},
-                    {"expiresAt": {"$lte": now}},
-                ],
-            },
+            "query": query,
             "update": {
                 "$set": {
                     "owner": owner,
@@ -162,7 +174,7 @@ def acquire_recording_lease(
                 "$setOnInsert": {"createdAt": now},
             },
             "options": {
-                "upsert": True,
+                "upsert": dispatch_token is None,
                 "returnDocument": "after",
                 "touchUpdatedAt": False,
             },

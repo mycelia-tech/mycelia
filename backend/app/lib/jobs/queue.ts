@@ -15,6 +15,13 @@ import type {
 } from "./types.ts";
 export type { EnqueueJobOptions };
 import { WORKER_LOCK_DURATION_MS } from "./job-process-pool.ts";
+import type { ServerConfig } from "@myceliasdk/config.ts";
+import {
+  archiveLimit,
+  enqueueReservedRecording,
+  isArchiveDiarization,
+  NoRecordingAvailable,
+} from "./diarization-dispatch.ts";
 import { jobRegistry } from "./job-registry.ts";
 import {
   assertJobServicesHealthy,
@@ -127,7 +134,9 @@ export function getQueueEvents(type: string): QueueEvents {
   return events;
 }
 
-async function getDiarizatorProviderLoad(): Promise<Record<string, number>> {
+export async function getDiarizatorProviderLoad(): Promise<
+  Record<string, number>
+> {
   const reservedByQueue = await Promise.all(
     DIARIZATOR_ROUTED_QUEUE_TYPES.map((type) =>
       getQueue(type).getJobs(
@@ -1240,6 +1249,7 @@ export async function enqueueJob(
   let healthyDiarizatorIds: Set<string> | undefined;
   let requestedDiarizatorProviderId: string | undefined;
   let diarizatorAffinity: DiarizatorRouteAffinity | undefined;
+  let automaticLimit: number | undefined;
   if (isDiarizatorRoutedJobType(data.type)) {
     const diarizator = (await getExternalServicesHealth()).find((service) =>
       service.id === "diarizator"
@@ -1257,7 +1267,14 @@ export async function enqueueJob(
       );
     }
     const configResource = await getConfigResource(auth);
-    const config = await configResource({ action: "get" });
+    const config = await configResource({ action: "get" }) as ServerConfig;
+    if (options?.trigger?.type === "auto" && isArchiveDiarization(mergedData)) {
+      if (config.workers?.diarization?.paused) throw new NoRecordingAvailable();
+      automaticLimit = archiveLimit(
+        config.diarizationMode,
+        config.workers?.diarization?.concurrency,
+      );
+    }
     diarizatorRoutes = applyDiarizatorHealthConstraints(
       resolveDiarizatorRoutes(config),
       diarizator?.routes,
@@ -1359,7 +1376,14 @@ export async function enqueueJob(
       },
       options: { projection: { _id: 1 }, sort: { priority: 1, createdAt: 1 } },
     });
-    if (olderHigherPriority) {
+    if (
+      olderHigherPriority && automaticLimit !== undefined &&
+      options?.reuseHealthyRoute
+    ) {
+      // Let the completion hook drain priority requests before refilling.
+      throw new NoRecordingAvailable();
+    }
+    if (olderHigherPriority && automaticLimit === undefined) {
       return await persistDeferredDiarizatorJob({
         mongo,
         jobId,
@@ -1393,7 +1417,18 @@ export async function enqueueJob(
             diarizationServerUrl: snapshot.diarizationServerUrl,
             routingContext: snapshot.routingContext,
           });
-          const job = await persist(routedData, signal);
+          // Speculative archive work has no durable user request to defer.
+          // Reserve a distinct source while competing route commits are
+          // serialized. Manual jobs retain their existing priority/affinity.
+          const job = automaticLimit === undefined
+            ? await persist(routedData, signal)
+            : await enqueueReservedRecording(
+              mongo,
+              routedData,
+              jobId,
+              automaticLimit,
+              () => persist(routedData, signal),
+            );
           console.info(
             `[queue] Reserved diarizator route ${selected.name} for job ${jobId}`,
             {
@@ -1407,6 +1442,9 @@ export async function enqueueJob(
       });
     } catch (error) {
       if (!isDiarizatorSlotUnavailable(error)) throw error;
+      if (automaticLimit !== undefined && !options?.reuseHealthyRoute) {
+        throw new NoRecordingAvailable();
+      }
       return await persistDeferredDiarizatorJob({
         mongo,
         jobId,

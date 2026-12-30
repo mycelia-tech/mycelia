@@ -18,6 +18,7 @@ import { getMongoResource, sift } from "@/lib/mongo/core.server.ts";
 import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
 import { normalizeWorkerConcurrency } from "./worker-concurrency.ts";
 import { getContinuationPriority } from "./job-chain.ts";
+import { archiveLimit, NoRecordingAvailable } from "./diarization-dispatch.ts";
 import { ObjectId } from "bson";
 
 // Logging helper for consistent format
@@ -297,10 +298,11 @@ export class TriggerManager {
       // legacy discovery hint and must not silently pin every trigger to one
       // job while the BullMQ worker is configured for more.
       const config = await getServerConfig();
-      const maxConcurrency = normalizeWorkerConcurrency(
-        jobName,
-        config?.workers?.[jobName]?.concurrency,
-      );
+      const configured = config?.workers?.[jobName];
+      if (jobName === "diarization" && configured?.paused) return;
+      const maxConcurrency = jobName === "diarization"
+        ? archiveLimit(config.diarizationMode, configured?.concurrency)
+        : normalizeWorkerConcurrency(jobName, configured?.concurrency);
       let diarizatorRuntime = jobName === "diarization"
         ? await Promise.all([
           getReservedDiarizatorQueueJobCount("diarization"),
@@ -472,6 +474,7 @@ export class TriggerManager {
             );
           }
         } catch (error) {
+          if (error instanceof NoRecordingAvailable) break;
           const message = error instanceof Error
             ? error.message
             : String(error);

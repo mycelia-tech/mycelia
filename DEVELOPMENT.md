@@ -737,10 +737,23 @@ density rebuild never writes the shared Timeline histogram collections.
 Historical diarization scans `audio_chunks` through a metadata-only cursor
 (`_id`, source, sequence position, timestamps, and retry state). An expiring,
 token-scoped recording lease prevents two jobs from preparing the same source.
-Each production job first reserves exactly one pending recording and then opens
-a sequence cursor scoped to that `original_id`, so parallel GPU lanes do not
-scan the same recording or prefetch work assigned to another lane. With prefetch
-disabled, each sequence is synchronously hydrated and decoded under its lease
+For archive-wide `missing` jobs, the automatic trigger and continuations
+reserve one eligible `original_id` in `diarization_recording_leases` under
+the existing provider admission lock before writing a new job. If no source
+is free, the trigger stops filling slots. Waiting for a recording is normal.
+When the local process pool admits a job, the backend rechecks eligibility,
+rotates the queued token and passes the dispatch token only to the child.
+Delayed jobs can replace expired reservations and skip spawning if no work
+remains. Both provisional leases expire after 120 seconds.
+
+Python adopts a live dispatch lease by matching the recording, job ID, owner
+and token. It rotates the token again and opens a sequence cursor scoped to
+the selected recording. Cleanup matches the exact owner and token at each
+stage. Targeted jobs and generation builds retain their own selection rules.
+Roll out Python before the backend so the worker can adopt reservations.
+
+With prefetch disabled, each sequence is synchronously hydrated and decoded
+under its lease
 before it is claimed immediately ahead of the provider POST. With
 `DIARIZATION_PREFETCH_SEQUENCES=1`, the same preparation may overlap one
 provider call as a single bounded lookahead; promotion still requires a claim.
@@ -752,9 +765,11 @@ without sorting. Its first hit can be newer than a retry, so a second probe
 checks for strictly earlier eligible work using the same retry cutoff.
 Only a proven lower bound is applied to the time-ordered pending cursor.
 After three inconclusive probes the cursor uses the original range. Targeted
-recordings and generation builds skip this optimization. Candidate pages hold
-16 references and sequence pages hold 64 metadata rows, with the existing
-5,000-row cap per cursor. Audio stays out of both projections.
+recordings and generation builds skip this optimization. TypeScript excludes
+all unexpired recording leases in the indexed probe. The legacy Python
+candidate cursor reads 16 references per page. Sequence pages hold 64 metadata
+rows, with the existing 5,000-row cap per cursor. Audio stays out of both
+projections.
 
 One `diarization-…` campaign is the durable identity of a historical backfill,
 not a container and not a single BullMQ job. Every bounded job and its `hasMore`
@@ -806,7 +821,11 @@ watchdog for missed events.
 The Audio Pipeline page does not run exact corpus counts on a timer. A small
 `/api/audio/pipeline/live` response polls the current global campaign, the
 BullMQ-reconciled diarization queue, effective worker concurrency, and enabled
-and healthy route slots every five seconds while the tab is visible. Route
+and healthy route slots every five seconds while the tab is visible. The
+scheduler matches active queue IDs against live Python-owned recording
+leases. Queued reservations, dispatch handoffs and jobs waiting for a local
+process are excluded from the running count. The reason distinguishes pause,
+provider or local capacity, reserved recordings, retry time and idle work. Route
 capacity is derived from current settings; the dashboard never hardcodes a GPU
 count. The full corpus snapshot is loaded only through **Calculate current
 stats**. Within that snapshot, diarization probes at most one indexed ready
@@ -1372,8 +1391,11 @@ manifest discovery, and health checks are outside this cap.
 
 For an interactive Mac with 10 cores, 32 GiB RAM and remote inference, start
 with one Python CPU (`PYTHON_WORKER_CPU_LIMIT=1`) and one OpenMP thread.
-Use concurrency 1 in Jobs for diarization during interactive work. Try 2
-for backlog processing only with two available provider slots. Keep
+Select **Eco** in Audio Pipeline for one archive recording during interactive
+work. The `diarizationMode` setting accepts `eco`, `auto` (default), or
+`turbo`. With a bounded `JOB_PROCESS_LIMIT`, Auto leaves one process slot
+for other queues and Turbo can fill the pool. Both respect worker and
+provider limits. With an unbounded pool they use the same limits. Keep
 transcription concurrency aligned with the sum of enabled provider slots.
 Measure completed audio per hour, timeouts, host swap activity and container
 CPU before increasing limits. Check the effective Compose file list and
