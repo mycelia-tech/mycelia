@@ -84,4 +84,7 @@ Deno.test("scheduler separates retries, route capacity and empty work", () => {
     "recordings_busy",
   );
   expect(reason({ queued: 1 })).toBe("checking");
+  expect(reason({ queued: 1, delayed: 1 })).toBe("checking");
+  expect(getSchedulerStatus({ ...input, delayed: 1, nextRetryAt: retry }))
+    .toMatchObject({ reason: "waiting_retry", nextRetryAt: null });
 });

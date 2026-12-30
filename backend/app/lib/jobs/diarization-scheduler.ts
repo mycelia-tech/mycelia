@@ -8,6 +8,7 @@ interface SchedulerInput {
   leases: { jobId: string; owner: string }[];
   activeIds: string[] | null;
   queued: number;
+  delayed?: number;
   providerBusy: boolean;
   healthySlots: number | null;
   nextRetryAt?: Date;
@@ -32,7 +33,10 @@ export function getSchedulerStatus(input: SchedulerInput) {
       lease.owner !== "queued:" + lease.jobId &&
       lease.owner !== "dispatch:" + lease.jobId
     ).length;
-  const nextRetryAt = input.nextRetryAt && input.nextRetryAt > input.checkedAt
+  // A manual request may be sleeping outside a campaign. Its next attempt
+  // is independent of the campaign's retry time.
+  const nextRetryAt = !input.delayed && input.nextRetryAt &&
+      input.nextRetryAt > input.checkedAt
     ? input.nextRetryAt
     : null;
 
@@ -48,7 +52,7 @@ export function getSchedulerStatus(input: SchedulerInput) {
     if (running >= limit) return "running";
     if (input.providerBusy) return "provider_busy";
     if (input.queued) return "checking";
-    if (nextRetryAt) return "waiting_retry";
+    if (input.delayed || nextRetryAt) return "waiting_retry";
     if (leases.length) return "recordings_busy";
     return "no_work";
   }

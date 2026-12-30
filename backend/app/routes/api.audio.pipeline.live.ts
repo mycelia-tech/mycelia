@@ -332,7 +332,8 @@ export async function apiAudioPipelineLiveHandler(
           route.enabled && route.status === "healthy" && route.id &&
           (schedulerData[2][route.id] ?? 0) < route.concurrency,
       ),
-      queued: (queue.waiting ?? 0) + (queue.delayed ?? 0),
+      queued: queue.waiting ?? 0,
+      delayed: queue.delayed ?? 0,
       healthySlots: capacity.healthySlots,
       nextRetryAt: campaign?.nextRetryAt,
       checkedAt,

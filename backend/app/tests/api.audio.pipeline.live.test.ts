@@ -1,4 +1,7 @@
 import { expect } from "@std/expect";
+import { ObjectId } from "bson";
+import { getQueue } from "@/lib/jobs/queue.ts";
+import { invalidateExternalServicesHealthCache } from "@/lib/jobs/service-health.ts";
 import {
   apiAudioPipelineLiveHandler,
   applyActiveDiarizationRate,
@@ -171,4 +174,64 @@ Deno.test(
     expect(typeof data.jobs.active).toBe("number");
     expect(typeof data.capacity.enabledSlots).toBe("number");
   }),
+);
+
+Deno.test(
+  "a delayed manual range shows a pending retry on an idle server",
+  withFixtures(
+    ["AdminAuthHeaders", "Mongo", "MockFetch"],
+    async (headers, { db }, mock) => {
+      await db.collection("configs").insertOne({
+        _id: new ObjectId("0".repeat(24)),
+        diarizationProfiles: {
+          includeEnvironment: false,
+          profiles: [{
+            id: "one",
+            name: "One",
+            baseUrl: "http://127.0.0.1:1",
+            enabled: true,
+            readinessMode: "strict",
+            concurrency: 1,
+          }],
+        },
+      });
+      invalidateExternalServicesHealthCache();
+      mock.addMock(/.*/, () =>
+        Response.json({
+          ready: true,
+          status: "ok",
+          modelsLoaded: true,
+          modelId: "test",
+          modelVersion: "fixture",
+          embeddingSpaceId: "space",
+        }));
+      const queue = getQueue("diarization");
+      const job = await queue.add("diarization", {
+        type: "diarization",
+        _diarizatorSlotReleased: true,
+        routingContext: {
+          providerProfileId: "one",
+          resolvedAt: new Date().toISOString(),
+        },
+      }, { delay: 60_000, jobId: String(new ObjectId()) });
+      try {
+        const response = await callExpressHandler(
+          apiAudioPipelineLiveHandler,
+          "http://localhost:3000/api/audio/pipeline/live",
+          { headers },
+        );
+        expect(response.status).toBe(200);
+        const data = await response.json();
+        expect(data.jobs.delayed).toBe(1);
+        expect(data.scheduler).toMatchObject({
+          running: 0,
+          limit: 1,
+          reason: "waiting_retry",
+        });
+      } finally {
+        await job.remove();
+        invalidateExternalServicesHealthCache();
+      }
+    },
+  ),
 );
