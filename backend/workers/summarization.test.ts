@@ -1,7 +1,8 @@
 import { expect } from "@std/expect";
 import { stub } from "@std/testing/mock";
 import type { Job } from "bullmq";
-import { EJSON } from "bson";
+import { EJSON, ObjectId } from "bson";
+import { sift } from "@/lib/mongo/core.server.ts";
 import { z } from "zod";
 import type { JobData } from "@/lib/jobs/types.ts";
 import capability, {
@@ -112,8 +113,41 @@ Deno.test("summary selection clips crossing segments and requires containment fo
       end: time(100),
       segments: [
         { text: "No timestamp" },
-        { start: 3, end: 8, text: "Crosses start" },
-        { start: 12, end: 20, text: "Crosses end" },
+        { start: 3, end: 8, text: "No word times" },
+        {
+          start: 3,
+          end: 8,
+          text: "Before. We agree!",
+          words: [
+            { start: 3, end: 4, word: "Before." },
+            { start: 6, end: 7, word: " We" },
+            { start: 7, end: 8, word: " agree!" },
+          ],
+        },
+        {
+          start: 12,
+          end: 20,
+          text: "Нет. Позже.",
+          words: [
+            { start: 12, end: 13, text: "Нет." },
+            { start: 14, end: 20, text: " Позже." },
+          ],
+        },
+        {
+          start: 13,
+          end: 19,
+          text: "Edited text",
+          words: [
+            { start: 13, end: 14, word: "Deleted" },
+            { start: 16, end: 19, word: " text" },
+          ],
+        },
+        {
+          start: 6,
+          end: 13,
+          text: "Outside",
+          words: [{ start: 4, end: 6, word: "Outside" }],
+        },
       ],
     },
     { _id: "whole", start: time(8), end: time(11), text: "Legacy text" },
@@ -126,10 +160,74 @@ Deno.test("summary selection clips crossing segments and requires containment fo
     },
   ];
   expect(selectSummaryUtterances(docs, time(5), time(15))).toEqual([
-    { _id: "cut", start: 5000, end: 8000, text: "Crosses start" },
+    { _id: "cut", start: 6000, end: 8000, text: "We agree!" },
     { _id: "whole", start: 8000, end: 11000, text: "Legacy text" },
-    { _id: "cut", start: 12000, end: 15000, text: "Crosses end" },
+    { _id: "cut", start: 12000, end: 13000, text: "Нет." },
   ]);
+});
+
+Deno.test("summary pages tied timestamps beyond 1000 and cites the last correction inside the clip", async () => {
+  const start = new Date(5000);
+  const end = new Date(105000);
+  const rows = Array.from({ length: 1001 }, (_, i) => ({
+    _id: new ObjectId(),
+    start: new Date(Math.floor(i / 3) * 100),
+    end: new Date(130000),
+    segments: i === 1000
+      ? [{
+        start: 60,
+        end: 90,
+        text: "Correction: Friday. Unrelated.",
+        words: [
+          { start: 60, end: 61, word: "Correction:" },
+          { start: 61, end: 62, word: " Friday." },
+          { start: 74, end: 90, word: " Unrelated." },
+        ],
+      }]
+      : [{ start: 6, end: 8, text: "Earlier proposal." }],
+  }));
+  let writes = 0;
+  let pages = 0;
+  using _fetch = stub(globalThis, "fetch", (_req, init) => {
+    const body = EJSON.parse(String(init?.body));
+    const reply = (value: unknown) =>
+      Promise.resolve(new Response(EJSON.stringify(value)));
+    if (body.action === "find") {
+      expect(body.options.sort).toEqual({ start: 1, _id: 1 });
+      expect(body.options.projection["segments.words.start"]).toBe(1);
+      expect(body.options.projection["segments.words.word"]).toBe(1);
+      if (++pages > 15) throw new Error("Repeated page");
+      return reply(
+        rows.filter(sift(body.query)).slice(0, body.options.limit ?? 1000),
+      );
+    }
+    if (body.action === "completions") {
+      const input = JSON.parse(body.messages[1].content);
+      expect(input.transcript).toContain("[S1001] Correction: Friday.");
+      expect(input.transcript).not.toContain("Unrelated");
+      return reply({
+        model: "small",
+        choices: [{ message: { content: "Friday. [S1001]" } }],
+      });
+    }
+    expect(body.action).toBe("create");
+    const entry = body.object.summaries[0];
+    expect(entry.sourceRefs.transcriptionIds).toEqual(
+      rows.map((r) => String(r._id)),
+    );
+    expect(entry.text).toContain("/transcript?start=93300&end=95300");
+    writes++;
+    return reply({ insertedId: "created" });
+  });
+  const data = schema.parse({
+    type: "summarization",
+    start,
+    end,
+    recordingNotes: "Which day?",
+  });
+  await use({ id: "history", data } as unknown as Job<JobData>);
+  expect(pages).toBeGreaterThan(1);
+  expect(writes).toBe(1);
 });
 
 Deno.test("summary uses passthrough only for one short utterance or the configured short duration", () => {

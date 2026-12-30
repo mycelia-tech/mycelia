@@ -14,6 +14,7 @@ import { planRecordingTranslation } from "@/lib/jobs/recording-translation.ts";
 import { localizeAutoHeadings } from "@/lib/jobs/recording-language.ts";
 import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
+import { wordPieces } from "@myceliasdk/word-alignment.ts";
 import { zDateOrString, zObjectId } from "@myceliasdk/zod-json-schema.ts";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
 import type { MongoRequest, MongoResponse } from "@/lib/mongo/core.server.ts";
@@ -235,33 +236,70 @@ function getConversationRange(obj: any): { start: Date; end: Date } | null {
   return start < end ? { start, end } : null;
 }
 
-async function loadTranscripts(
+async function loadSummaryUtterances(
   jwt: string,
   myceliaUrl: string,
   start: Date,
   end: Date,
-) {
-  return await callResource<MongoRequest, MongoResponse>("mongo", {
-    action: "find",
-    collection: "transcriptions",
-    query: {
-      start: { $lt: end },
-      end: { $gt: start },
-    },
-    options: {
-      sort: { start: 1 },
-      projection: {
-        _id: 1,
-        start: 1,
-        end: 1,
-        asrVersion: 1,
-        text: 1,
-        "segments.start": 1,
-        "segments.end": 1,
-        "segments.text": 1,
+): Promise<SummaryUtterance[]> {
+  // A find without a limit stops silently at 1000 documents. Advance by
+  // both keys so equal starts survive page breaks, even across API replicas.
+  const limit = 100;
+  const utterances: SummaryUtterance[] = [];
+  let after: Pick<SummaryTranscript, "start" | "_id"> | undefined;
+  while (true) {
+    const page: SummaryTranscript[] = await callResource<
+      MongoRequest,
+      MongoResponse
+    >("mongo", {
+      action: "find",
+      collection: "transcriptions",
+      query: {
+        start: { $lt: end, ...(after ? { $gte: after.start } : {}) },
+        end: { $gt: start },
+        ...(after
+          ? {
+            $or: [
+              { start: { $gt: after.start } },
+              { start: after.start, _id: { $gt: after._id } },
+            ],
+          }
+          : {}),
       },
-    },
-  }, { jwt, myceliaUrl });
+      options: {
+        sort: { start: 1, _id: 1 },
+        limit,
+        projection: {
+          _id: 1,
+          start: 1,
+          end: 1,
+          asrVersion: 1,
+          text: 1,
+          "segments.start": 1,
+          "segments.end": 1,
+          "segments.text": 1,
+          "segments.words.start": 1,
+          "segments.words.end": 1,
+          "segments.words.word": 1,
+          "segments.words.text": 1,
+        },
+      },
+    }, { jwt, myceliaUrl });
+    // Discard the large per-word arrays after processing each page.
+    for (const line of selectSummaryUtterances(page, start, end)) {
+      utterances.push(line);
+    }
+    if (page.length < limit) break;
+    const last = page[page.length - 1];
+    if (
+      !stringId(last._id) || !Number.isFinite(+new Date(last.start)) ||
+      (after && stringId(last._id) === stringId(after._id))
+    ) {
+      throw new Error("Cannot advance transcript selection");
+    }
+    after = { start: last.start, _id: last._id };
+  }
+  return utterances.sort((a, b) => a.start - b.start);
 }
 
 type SummaryTranscript = {
@@ -270,7 +308,12 @@ type SummaryTranscript = {
   start: Date | string;
   end: Date | string;
   text?: string;
-  segments?: { start?: number; end?: number; text?: string }[];
+  segments?: {
+    start?: number;
+    end?: number;
+    text?: string;
+    words?: { start: number; end: number; word?: string; text?: string }[];
+  }[];
 };
 
 type SummaryUtterance = {
@@ -295,34 +338,58 @@ export function selectSummaryUtterances(
     if (!(docStart < rangeEnd && docEnd > rangeStart && docStart < docEnd)) {
       continue;
     }
+    const lower = Math.max(docStart, rangeStart);
+    const upper = Math.min(docEnd, rangeEnd);
+    const absolute = (seconds: number) =>
+      Number.isFinite(seconds) ? Math.trunc(docStart + seconds * 1000) : NaN;
     const segments = doc.segments?.length ? doc.segments : [{ text: doc.text }];
     for (const segment of segments) {
-      const text = segment.text?.trim();
+      let text = segment.text?.trim();
       if (!text || isSubtitleCreditArtifact(text)) continue;
 
       let from = docStart;
       let to = docEnd;
       if (segment.start != null || segment.end != null) {
-        if (
-          typeof segment.start !== "number" || typeof segment.end !== "number"
-        ) continue;
-        from = Math.max(docStart, docStart + segment.start * 1000);
-        to = Math.min(docEnd, docStart + segment.end * 1000);
-      } else if (from < rangeStart || to > rangeEnd) {
-        // Untimed text can only be attributed when its whole record fits.
-        continue;
+        if (segment.start == null || segment.end == null) continue;
+        from = absolute(segment.start);
+        to = absolute(segment.end);
       }
-      from = Math.max(from, rangeStart);
-      to = Math.min(to, rangeEnd);
-      if (from < to) {
-        selected.push({
-          _id: doc._id,
-          ...(doc.asrVersion ? { asrVersion: doc.asrVersion } : {}),
-          start: from,
-          end: to,
+      if (!(from < to && from < upper && to > lower)) continue;
+
+      const words = segment.words ?? [];
+      if (
+        from < lower || to > upper ||
+        words.some((w) =>
+          !(absolute(w.start) >= lower && absolute(w.end) <= upper)
+        )
+      ) {
+        // As in meeting export, use the edited text only if every piece
+        // still aligns. Clamping a timestamp alone leaks out-of-clip speech.
+        const pieces = wordPieces(
           text,
+          words.map((w) => w.word ?? w.text ?? ""),
+        );
+        if (!pieces) continue;
+        const kept = words.flatMap((w, i) => {
+          const a = absolute(w.start);
+          const b = absolute(w.end);
+          return a >= lower && a < b && b <= upper
+            ? [{ start: a, end: b, text: pieces[i] }]
+            : [];
         });
+        if (!kept.length) continue;
+        text = kept.map((w) => w.text).join("").trim();
+        from = kept[0].start;
+        to = kept[kept.length - 1].end;
+        if (!text || !(from < to) || isSubtitleCreditArtifact(text)) continue;
       }
+      selected.push({
+        _id: doc._id,
+        ...(doc.asrVersion ? { asrVersion: doc.asrVersion } : {}),
+        start: from,
+        end: to,
+        text,
+      });
     }
   }
   return selected.sort((a, b) => a.start - b.start);
@@ -699,8 +766,7 @@ async function summarizeConversationRange(
   };
   // Targets in a batch may have been queued long before this turn.
   if (!jobData.objectId) await checkCurrentClip();
-  const transcripts = await loadTranscripts(jwt, myceliaUrl, start, end);
-  const utterances = selectSummaryUtterances(transcripts ?? [], start, end);
+  const utterances = await loadSummaryUtterances(jwt, myceliaUrl, start, end);
   if (utterances.length === 0) {
     const message = "No usable transcript text in range";
     if (existingObjectId) {
@@ -719,7 +785,7 @@ async function summarizeConversationRange(
     return { success: false, message };
   }
   console.log(
-    `[summarization] Job ${job.id}: found ${transcripts.length} transcripts`,
+    `[summarization] Job ${job.id}: found ${utterances.length} utterances`,
   );
   const sourceRefs = buildSummarySourceRefs(
     utterances,
