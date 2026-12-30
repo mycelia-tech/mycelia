@@ -1,3 +1,4 @@
+import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
@@ -319,12 +320,7 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:audio_chunks",
         name: "new_speech_chunk",
-        filter: {
-          event: "mongo.change",
-          "data.operationType": { $in: ["insert", "update"] },
-          "data.document.vad.has_speech": true,
-          "data.document.transcription_sequence_id": { $exists: false },
-        },
+        filter: pendingWorkChangeFilter("vad", "vad.has_speech"),
       },
     ],
     ...getTriggerTiming("transcription_sequence_creator"),

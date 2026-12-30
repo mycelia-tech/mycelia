@@ -756,6 +756,10 @@ both processes would discover and ingest the same source files.
 daemon import -> VAD -> speech sequence creation -> remote STT -> conversations
 ```
 
+Audio worker triggers use Mongo change notifications to check for pending work.
+New chunks, VAD decisions, and sequence or conversation state changes can
+start the next stage before its scheduled polling interval.
+
 Configure one or more transcription routes on the dedicated **Settings ->
 Speech-to-text** page. Each provider has an OpenAI-compatible base URL, API key,
 model, enabled switch, priority, and parallel slot count. Lower priority numbers

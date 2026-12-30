@@ -41,9 +41,9 @@ Deno.test(
         event: "mongo.change",
         data: {
           operationType: "insert",
-          document: {
-            // The worker only checks if 'vad' is missing
-          }
+          collection: "audio_chunks",
+          documentId: "chunk-1",
+          changedFields: [],
         },
         timestamp: new Date().toISOString()
       };

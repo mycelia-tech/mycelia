@@ -2,6 +2,7 @@ import type { Job } from "bullmq";
 import { z } from "zod";
 import type { JobData, JobResult } from "@/lib/jobs/types.ts";
 import { getJobTimeoutMs } from "@/lib/jobs/job-timeouts.ts";
+import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import {
   AUTO_NOTES,
   buildRecordingInput,
@@ -1477,24 +1478,17 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:objects",
         name: "conversation_missing_summary",
-        filter: {
-          event: "mongo.change",
-          "data.document.isConversation": true,
-          "data.document.summaries.0": { $exists: false },
-          "data.document.timeRanges.1": { $exists: false },
-          $or: [
-            { "data.operationType": "insert" },
-            {
-              "data.operationType": "update",
-              "data.updateDescription.updatedFields._summarizationClaim": {
-                $exists: false,
-              },
-              "data.updateDescription.removedFields": {
-                $nin: ["_summarizationClaim"],
-              },
-            },
-          ],
-        },
+        // Change streams carry field names only. The indexed preflight
+        // checks eligibility and ignores internal claim/failure churn.
+        filter: pendingWorkChangeFilter(
+          "isConversation",
+          "timeRanges",
+          "timeRanges.0",
+          "timeRanges.1",
+          "summaries",
+          "summaries.0",
+          "summaries.0.date",
+        ),
       },
     ],
     debounceMs: 5000,

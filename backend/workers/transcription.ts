@@ -11,7 +11,7 @@ import {
 } from "@/lib/audio-combiner.ts";
 import { filterSegments } from "@/lib/transcription-filters.ts";
 import { getTriggerTiming } from "@/lib/jobs/trigger-config.ts";
-import { hasIndexedPendingWork } from "@/lib/jobs/pending-work.ts";
+import { hasIndexedPendingWork, pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 
 // Logging helper
 const log = (level: string, msg: string, data?: Record<string, unknown>) => {
@@ -818,11 +818,7 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:transcription_sequences",
         name: "sequence_ready",
-        filter: {
-          event: "mongo.change",
-          "data.operationType": { $in: ["insert", "update"] },
-          "data.document.state": "ready",
-        },
+        filter: pendingWorkChangeFilter("state"),
       },
     ],
     ...getTriggerTiming("transcription"),

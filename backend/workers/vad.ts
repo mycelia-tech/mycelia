@@ -2,7 +2,7 @@ import { z } from "zod";
 import { NetworkJobCapability } from "./python.ts";
 import { zDateOrString } from "@myceliasdk/zod-json-schema.ts";
 import { getTriggerTiming } from "@/lib/jobs/trigger-config.ts";
-import { hasIndexedPendingWork } from "@/lib/jobs/pending-work.ts";
+import { hasIndexedPendingWork, pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 
 /** Schema for VAD job data */
 export const schema = z.object({
@@ -38,12 +38,7 @@ export default new NetworkJobCapability({
       {
         channel: "mycelia:mongo:audio_chunks",
         name: "auto_new_chunks",
-        filter: {
-          event: "mongo.change",
-          "data.operationType": "insert",
-          "data.document": { $exists: true },
-          "data.document.vad": { $exists: false },
-        },
+        filter: pendingWorkChangeFilter(),
       },
     ],
     ...getTriggerTiming("vad"),

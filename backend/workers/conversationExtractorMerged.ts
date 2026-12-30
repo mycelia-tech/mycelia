@@ -15,7 +15,7 @@ import {
   assertCompletionNotTruncated,
   LLM_TRUNCATED_RESPONSE_CODE,
 } from "@/lib/llm/completion-response.ts";
-import { hasIndexedPendingWork } from "@/lib/jobs/pending-work.ts";
+import { hasIndexedPendingWork, pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import {
   buildJsonSchemaResponseFormat,
   extractJsonFromText,
@@ -956,11 +956,7 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:conversation_chunks",
         name: "chunk_ready",
-        filter: {
-          event: "mongo.change",
-          "data.operationType": { $in: ["insert", "update"] },
-          "data.document.state": "ready",
-        },
+        filter: pendingWorkChangeFilter("state"),
       },
     ],
     ...getTriggerTiming("conversation_extractor_merged"),

@@ -1,6 +1,12 @@
 import { expect } from "@std/expect";
 import { sift } from "@/lib/mongo/core.server.ts";
-import { hasIndexedPendingWork, pendingWorkChangeFilter } from "./pending-work.ts";
+import vad from "#/workers/vad.ts";
+import sequence from "#/workers/transcription_sequence_creator.ts";
+import transcription from "#/workers/transcription.ts";
+import extractor from "#/workers/conversationExtractorMerged.ts";
+import summarization from "#/workers/summarization.ts";
+
+import { hasIndexedPendingWork } from "./pending-work.ts";
 
 Deno.test("pending-work lookup uses a bounded indexed find", async () => {
   const calls: any[] = [];
@@ -35,22 +41,44 @@ Deno.test("pending-work lookup returns false for an empty cursor", async () => {
   ).toBe(false);
 });
 
-Deno.test("audio workers accept metadata-only inserts and relevant field updates", () => {
-  const change = (operationType: string, ...changedFields: string[]) => ({
-    event: "mongo.change",
-    data: { operationType, documentId: "id", changedFields },
-  });
-  const vad = sift(pendingWorkChangeFilter());
-  const sequence = sift(pendingWorkChangeFilter("vad", "vad.has_speech"));
-  const ready = sift(pendingWorkChangeFilter("state"));
-  for (const matches of [vad, sequence, ready]) {
+for (
+  const [worker, collection, updates] of [
+    [vad, "audio_chunks", []],
+    [sequence, "audio_chunks", ["vad", "vad.has_speech"]],
+    [transcription, "transcription_sequences", ["state"]],
+    [extractor, "conversation_chunks", ["state"]],
+    [summarization, "objects", [
+      "isConversation",
+      "timeRanges",
+      "timeRanges.1",
+      "summaries",
+      "summaries.0.date",
+    ]],
+  ] as const
+) {
+  Deno.test(`${worker.name} accepts only relevant Mongo change metadata`, () => {
+    const source = worker.triggers?.sources.find((s) =>
+      s.channel === "mycelia:mongo:" + collection
+    );
+    if (!source?.filter) throw new Error("Missing worker trigger filter");
+    const matches = sift(JSON.parse(JSON.stringify(source.filter)));
+    const change = (operationType: string, ...changedFields: string[]) => ({
+      event: "mongo.change",
+      data: { collection, operationType, documentId: "id", changedFields },
+    });
     expect(matches(change("insert"))).toBe(true);
     expect(matches(change("replace"))).toBe(true);
     expect(matches(change("delete"))).toBe(false);
     expect(matches(change("update", "updatedAt"))).toBe(false);
-  }
-  expect(vad(change("update", "vad.has_speech"))).toBe(false);
-  expect(sequence(change("update", "vad.has_speech", "vad.prob"))).toBe(true);
-  expect(sequence(change("update", "vad"))).toBe(true);
-  expect(ready(change("update", "state"))).toBe(true);
-});
+    expect(matches(change("update", "summaries.0.starred"))).toBe(false);
+    expect(matches(change("update", "_summarizationClaim"))).toBe(false);
+    expect(matches(change("update", "_summarizationFailure"))).toBe(false);
+    expect(matches({ ...change("insert"), event: "other" })).toBe(false);
+    for (const field of updates) {
+      expect(matches(change("update", field, "updatedAt"))).toBe(true);
+    }
+    if (worker === vad) {
+      expect(matches(change("update", "vad.has_speech"))).toBe(false);
+    }
+  });
+}
