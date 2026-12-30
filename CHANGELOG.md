@@ -4,14 +4,14 @@
 
 ### Audio processing and recovery
 
-- Reserve an independent recording before dispatching archive diarization. Audio Pipeline and Jobs show active recordings and reasons for waiting. Eco processes one recording at a time, Auto leaves room for other tasks when possible and Turbo uses the configured capacity.
-- Preserve the range, priority and provider on a manual diarization request while capacity is full or the provider recovers. Other work can use the slot during the delay. Recheck the queue after stale audio claims are cleared.
+- Reserve an independent recording before dispatching archive diarization. Audio Pipeline and Jobs show active recordings and reasons for waiting. Eco processes one recording at a time, Auto keeps one local process slot for other queues when possible and Turbo uses the configured capacity.
+- Preserve the range, priority and provider on a manual diarization request while capacity is full, the provider recovers or a dispatch lease expires. Other work can use the slot during the delay. Recheck the queue after stale audio claims are cleared.
 - Resume pending summaries after a retry deadline or restart even when polling is disabled. Limit readiness checks to the work that fits in the free slots. The recording player now clips transcript text at the same word boundaries as the summary.
 - Retry discovery when a provider or its slots block a follow-up batch. A new automatic transcription batch can use a healthy alternative. Explicitly pinned routes stay pinned.
 - Retain the FLAC file transport and upload deadlines from rc.1 together with the meeting icons from rc.2. Provider failures now include the HTTP status even for an empty response. The optional GigaAM Live adapter is separate from the file worker and does not switch existing profiles.
 - Group incoming speech until a pause, a full window or one minute of inactivity. Publish each sequence and its chunk assignments together. An isolated chunk can use an unassigned silent lead-in.
 - Recheck busy audio workers and delayed transcriptions even when polling is off. HTTP 401, 403, 404, 429 and server errors pause new jobs for the affected STT profile for five minutes.
-- Limit background Deno processes across queues with `JOB_PROCESS_LIMIT`. The default is four in development and unlimited in production. Diarization now bounds candidate reads and speaker indexing reuses published partitions for ordinary appends.
+- Limit background Deno processes across queues with `JOB_PROCESS_LIMIT`. The default is four in development and unlimited in production. Diarization now bounds candidate reads and speaker indexing reuses published partitions for ordinary appends. Late active segments invalidate the affected prefix. Startup and daily checks detect insertions missed during downtime.
 - Refresh the pending classification indicator on nested edits, including classifications without a type flag. Repeated star edits preserve the latest summary history, and transcript links no longer remove the words in their labels.
 
 ### Recording Notes
@@ -32,11 +32,11 @@
 
 ### Upgrade
 
-Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together, including the backend Deno lockfile for the Markdown parser. Let the backend run migrations `0099` through `0104` in order. Migrations `0100` and `0101` build two transcript indexes. Allow disk space and time for index creation. Migrations `0099`, `0102` and `0103` add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
+Back up MongoDB and keep the previous revision for rollback. Update the frontend and backend together, including the backend Deno lockfile for the Markdown parser. Let the backend run migrations `0099` through `0105` in order. Migration `0105` adds the sparse index for pending summary retries. Migrations `0100` and `0101` build two transcript indexes. Allow disk space and time for index creation. Migrations `0099`, `0102` and `0103` add the templates and upgrade matching stock Auto text. The original unedited **2-3 Paragraph Summary** default switches to Auto on a standard installation. Review the selection in **Settings → Prompts**. Custom defaults and existing summaries are preserved. Regenerate a summary to use the new format.
 
 Migration `0104` invalidates the old pending entity count. On startup, the catalog worker rechecks previously active catalogs in batches. Once the version 3 catalog is ready, refresh exact counts in Jobs. For a new or unprepared catalog, run **Object-list catalog backfill** first.
 
-For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0104`, `0103`, `0102`, `0101`, `0100`, `0099`) only if they were applied by this upgrade and are the last six applied. After downgrading, run the previous catalog backfill before relying on its indexed counts. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
+For rollback, pause processing and preserve any work created since the backup. With this release still installed, roll back these migrations in reverse order (`0105`, `0104`, `0103`, `0102`, `0101`, `0100`, `0099`) only if they were applied by this upgrade and are the last seven applied. After downgrading, run the previous catalog backfill before relying on its indexed counts. Check that the selected prompt works with the previous backend, then restore both application components. Restoring the pre-upgrade database instead discards later writes.
 
 ## v2026.12.30-rc.2
 

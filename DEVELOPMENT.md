@@ -1400,16 +1400,22 @@ Select **Eco** in Audio Pipeline for one archive recording during interactive
 work. The `diarizationMode` setting accepts `eco`, `auto` (default), or
 `turbo`. With a bounded `JOB_PROCESS_LIMIT`, Auto leaves one process slot
 for other queues and Turbo can fill the pool. Both respect worker and
-provider limits. With an unbounded pool they use the same limits. Archive
+provider limits. Auto can use every healthy remote slot when the local
+process budget permits. With an unbounded pool they use the same limits. Archive
 reservations share one admission lock across automatic and manual dispatch.
 A manual range keeps its BullMQ job, priority and provider during contention
 or a provider outage. The delayed job releases the provider slot and retries
-admission every 15 seconds under the shared route lock. The provider must
+admission every 15 seconds under the shared route lock. An expired handoff
+also defers the original manual request if its range still needs work.
+A campaign waiting for its retry deadline does not block an independent
+ready campaign in the scheduler's candidate window. The provider must
 be healthy and have a slot before the recording can be dispatched again.
 An interrupted reservation wakes the scheduler at lease expiry. The stale
 claim reaper requests a new check if it releases chunks after that deadline.
-Jobs and Audio Pipeline count a recording as
-running once Python holds its lease for an active job. Keep
+Jobs and Audio Pipeline count a recording as running once Python holds
+its lease for an active job. The status includes requests waiting for a
+route in MongoDB and uses BullMQ progress to report a process wait on
+another backend replica. Keep
 transcription concurrency aligned with the sum of enabled provider slots.
 Measure completed audio per hour, timeouts, host swap activity and container
 CPU before increasing limits. Check the effective Compose file list and
@@ -1418,8 +1424,12 @@ CPU before increasing limits. Check the effective Compose file list and
 The speaker source worker reuses the previous partition summaries for appends
 with unchanged membership. It starts a full scan on activation, repair,
 forced rebuild, an invalid seed or the first append 24 hours after the last
-full scan. Imports using older ObjectIds require a forced rebuild for immediate
-visibility. If a forced build reaches `blocked`, resume it explicitly or
+full scan. The MongoDB change stream invalidates an affected prefix when
+an active embedding arrives behind the cursor. At startup and daily the
+worker also checks the indexed row count through the published cursor
+to detect missed inserts. Equal-count replacements made offline require
+a forced rebuild for immediate visibility. If a forced build reaches
+`blocked`, resume it explicitly or
 request a new forced build. Redelivery of the same job ID does not override
 the blocked state. The incremental job reports newly scanned rows, while the published
 partition counts include the prefix. Migrations 0100 and 0101 add start-first and
