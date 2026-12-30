@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ObjectId } from "bson";
+import { ENTITY_TYPING_NAME_PATTERN } from "@/lib/objects/list-categories.ts";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
 import { callResource } from "@myceliasdk/resources.ts";
 import { zObjectId } from "@myceliasdk/zod-json-schema.ts";
@@ -127,7 +128,7 @@ export type EntityTypingJobData = z.infer<typeof schema>;
 
 export function buildUntypedScanFilters(force: boolean): Record<string, any> {
   const filters: Record<string, any> = {
-    name: { $type: "string", $regex: "\\S" },
+    name: { $type: "string", $regex: ENTITY_TYPING_NAME_PATTERN },
   };
   for (const field of TYPE_FLAG_FIELDS) {
     filters[field] = { $exists: false };

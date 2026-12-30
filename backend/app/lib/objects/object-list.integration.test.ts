@@ -483,3 +483,34 @@ Deno.test(
     })).rejects.toThrow("Internal object projection fields");
   }),
 );
+
+Deno.test(
+  "catalog validation and the typing scan agree on Unicode whitespace",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    await warmMongo(db);
+    const rows = db.collection("objects");
+    const names = [
+      "\t\n\v\f\r ", "\u00a0", "\u1680", "\u2000", "\u2007", "\u200a",
+      "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff",
+      "\u00a0Задача\u202f", "会议", "A", "\u200b",
+    ];
+    await rows.insertMany(names.map((name) => ({ name })));
+    const expected = names.filter((name) => name.trim() !== "").sort();
+    const result = await getObjectsResource(admin)({
+      action: "repairListCatalog",
+      batchSize: 100,
+    });
+    expect(result).toMatchObject({
+      ready: true,
+      validation: { pendingMismatched: 0 },
+    });
+    for (const query of [
+      buildUntypedScanFilters(false),
+      buildUntypedScanFilters(true),
+      { _entityTypingPending: true },
+    ]) {
+      const hits = await rows.find(query).toArray();
+      expect(hits.map((row: any) => row.name).sort()).toEqual(expected);
+    }
+  }),
+);

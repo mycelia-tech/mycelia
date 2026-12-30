@@ -2,6 +2,7 @@ import { ObjectId } from "bson";
 import {
   deriveEntityTypingPending,
   deriveObjectListCategories,
+  ENTITY_TYPING_NAME_PATTERN,
   OBJECT_LIST_CATEGORIES,
   OBJECT_LIST_TYPE_FLAGS,
 } from "./list-categories.ts";
@@ -62,7 +63,7 @@ export function pendingTypingExpression() {
           input: {
             $cond: [{ $eq: [{ $type: "$name" }, "string"] }, "$name", ""],
           },
-          regex: "\\S",
+          regex: ENTITY_TYPING_NAME_PATTERN,
         },
       },
       ...OBJECT_LIST_TYPE_FLAGS.map(([field]) => ({

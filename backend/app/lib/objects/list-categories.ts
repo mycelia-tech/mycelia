@@ -61,6 +61,11 @@ export function deriveObjectListCategories(
   return categories;
 }
 
+// Match String.trim() exactly. MongoDB's default PCRE \S counts non-breaking
+// spaces and other Unicode whitespace as text, invalidating the entire catalog.
+export const ENTITY_TYPING_NAME_PATTERN =
+  "[^\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]";
+
 export function deriveEntityTypingPending(
   doc: Record<string, unknown>,
 ): boolean {
