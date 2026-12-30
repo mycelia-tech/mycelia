@@ -1,4 +1,6 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createMemoryRouter, Link, RouterProvider } from "react-router-dom";
+import { ObjectNavigationGuard } from "@/components/ObjectNavigationGuard";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,6 +11,7 @@ import { objectKeys, useObject } from "./useObjectQueries";
 vi.mock("@/lib/api", () => ({ callResource: vi.fn() }));
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -199,4 +202,117 @@ it("never retries a server error as a version conflict", async () => {
   expect(leaving()).toBe(false);
   act(() => result.current.discardEdit());
   expect(leaving()).toBe(true);
+});
+
+function renderNavigation(autoSave = true) {
+  // Router creates a Request even for local routes without loaders. Runtime
+  // fetch rejects jsdom's AbortSignal, which belongs to a different realm.
+  vi.stubGlobal(
+    "Request",
+    class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        super(input, { ...init, signal: undefined });
+      }
+    },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const original = { ...initial, isConversation: true };
+  client.setQueryData(objectKeys.detail(id), original);
+  const prior = ["export-conversations", { start: 1, end: 2 }];
+  client.setQueryData(prior, [original]);
+  function Detail() {
+    const edits = useObjectEdits(id, useObject(id).data, autoSave);
+    return (
+      <>
+        <ObjectNavigationGuard
+          pending={edits.hasPendingChanges}
+          saving={edits.isSaving}
+          autoSave={autoSave}
+          saveFailed={!!edits.saveError}
+          save={edits.handleManualSave}
+        />
+        <button type="button" onClick={() => edits.handleStarSummary(0)}>
+          Star
+        </button>
+        <Link to="/audio/export">Export meeting</Link>
+        {edits.saveError && <div role="alert">{edits.saveError.message}</div>}
+      </>
+    );
+  }
+  const router = createMemoryRouter([
+    { path: "/", element: <Detail /> },
+    { path: "/audio/export", element: <p>Export opened</p> },
+  ]);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByText("Star"));
+  fireEvent.click(screen.getByText("Export meeting"));
+  return { client, prior };
+}
+
+it("holds internal export until the star write settles and clears a cached recap", async () => {
+  let finish!: (value: unknown) => void;
+  vi.mocked(callResource).mockImplementationOnce(() =>
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  const { client, prior } = renderNavigation();
+  await waitFor(() => expect(callResource).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText("Export opened")).toBeNull();
+  expect(callResource).toHaveBeenCalledWith(
+    "objects",
+    expect.objectContaining({
+      action: "update",
+      field: "summaries",
+      value: [{ ...first, starred: true }],
+    }),
+  );
+  await act(async () => {
+    finish({
+      ...initial,
+      summaries: [{ ...first, starred: true }],
+      version: 2,
+    });
+  });
+  expect(await screen.findByText("Export opened")).toBeTruthy();
+  expect(client.getQueryData(prior)).toBeUndefined();
+  expect(callResource).toHaveBeenCalledTimes(1);
+});
+
+it("stays on the card when the pending write fails during navigation", async () => {
+  vi.mocked(callResource).mockRejectedValueOnce(new Error("offline"));
+  renderNavigation();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "still here",
+  );
+  expect(screen.queryByText("Export opened")).toBeNull();
+  expect(callResource).toHaveBeenCalledTimes(1);
+});
+
+it("asks before discarding an unsaved star when autosave is off", async () => {
+  renderNavigation(false);
+  fireEvent.click(await screen.findByText("Stay"));
+  expect(screen.getByText("Star")).toBeTruthy();
+  fireEvent.click(screen.getByText("Export meeting"));
+  fireEvent.click(await screen.findByText("Discard and leave"));
+  expect(await screen.findByText("Export opened")).toBeTruthy();
+  expect(callResource).not.toHaveBeenCalled();
+});
+
+it("allows saving instead of discarding before manual export", async () => {
+  vi.mocked(callResource).mockResolvedValueOnce({
+    ...initial,
+    summaries: [{ ...first, starred: true }],
+    version: 2,
+  });
+  renderNavigation(false);
+  fireEvent.click(await screen.findByText("Save and continue"));
+  expect(await screen.findByText("Export opened")).toBeTruthy();
+  expect(callResource).toHaveBeenCalledTimes(1);
 });

@@ -142,13 +142,17 @@ export function useUpdateObject() {
         value,
       });
     },
-    onSuccess: async (result, { id }) => {
+    onSuccess: async (result, { id, field }) => {
       // An older in-flight detail response must not replace the new version.
       await queryClient.cancelQueries({ queryKey: objectKeys.detail(id), exact: true });
       // Update cached object with new version
       queryClient.setQueryData<Object>(objectKeys.detail(id), (cached) =>
         (cached?.version ?? 0) > (result.version ?? 0) ? cached : result
       );
+      if (field === "summaries" || field.startsWith("timeRanges") || field === "name") {
+        // A previously visited export must not flash or reuse a stale recap.
+        queryClient.removeQueries({ queryKey: ["export-conversations"], type: "inactive" });
+      }
       // Invalidate related queries
       queryClient.invalidateQueries({ queryKey: objectKeys.related(id) });
       queryClient.invalidateQueries({ queryKey: objectKeys.lists() });

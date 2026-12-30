@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { SmartBackButton } from "@/components/SmartBackButton";
+import { ObjectNavigationGuard } from "@/components/ObjectNavigationGuard";
 import { useObjectEdits } from "@/hooks/useObjectEdits";
 import {
   useDeleteObject,
@@ -531,6 +532,13 @@ const ObjectDetailPage = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-4">
+      <ObjectNavigationGuard
+        pending={hasPendingChanges && !deleteObjectMutation.isSuccess}
+        saving={isSaving}
+        autoSave={autoSave}
+        saveFailed={!!saveError}
+        save={handleManualSave}
+      />
       {/* Sticky Header with navigation and actions */}
       <div className="z-10 rounded-lg border bg-card p-2 lg:sticky lg:top-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -645,7 +653,7 @@ const ObjectDetailPage = () => {
               size="sm"
               aria-label="Delete object"
               onClick={handleDelete}
-              disabled={deleteObjectMutation.isPending}
+              disabled={deleteObjectMutation.isPending || isSaving}
             >
               <Trash2 className="w-4 h-4" />
             </Button>
