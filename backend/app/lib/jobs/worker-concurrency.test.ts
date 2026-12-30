@@ -23,6 +23,13 @@ Deno.test("transcription runtime can use provider-aware parallel slots", () => {
   expect(assertWorkerConcurrency("transcription", 2)).toBe(2);
 });
 
+Deno.test("sequence creation is serialized while recognition remains parallel", () => {
+  const type = "transcription_sequence_creator";
+  expect(getWorkerConcurrencyRange(type)).toEqual({ min: 1, max: 1 });
+  expect(normalizeWorkerConcurrency(type, 8)).toBe(1);
+  expect(() => assertWorkerConcurrency(type, 2)).toThrow();
+});
+
 Deno.test("timeline histogram rebuild is always single-threaded", () => {
   expect(getWorkerConcurrencyRange("histRecalculation")).toEqual({
     min: 1,

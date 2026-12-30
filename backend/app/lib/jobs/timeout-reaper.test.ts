@@ -15,9 +15,13 @@ Deno.test("remote maintenance leaves a locked job waiting for a process slot alo
     },
   };
   expect(await cancelExpiredJobIfUnlocked(queue, mongo, job)).toBe(false);
-  await expect(cancelExpiredJobIfUnlocked({
-    remove: () => Promise.reject(new Error("Redis unavailable")),
-  }, mongo, job)).rejects.toThrow("Redis unavailable");
+  await expect(cancelExpiredJobIfUnlocked(
+    {
+      remove: () => Promise.reject(new Error("Redis unavailable")),
+    },
+    mongo,
+    job,
+  )).rejects.toThrow("Redis unavailable");
 });
 
 Deno.test("timeout only notifies for the active attempt that actually expired", async () => {

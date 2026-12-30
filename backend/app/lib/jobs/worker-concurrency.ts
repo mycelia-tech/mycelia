@@ -5,6 +5,8 @@ const WORKER_CONCURRENCY_CAPS: Record<string, number> = {
   // Campaign batches overlap at week boundaries while rebuilding derived
   // buckets; parallel delete/rebuild would race and corrupt totals.
   histRecalculation: 1,
+  // One creator assigns each unclaimed chunk to its sequence.
+  transcription_sequence_creator: 1,
 };
 
 export function getWorkerConcurrencyCap(workerType: string): number {
