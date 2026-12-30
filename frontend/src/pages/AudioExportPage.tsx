@@ -543,6 +543,7 @@ export default function AudioExportPage() {
             timeRanges: 1,
             summary: 1,
             "summaries.text": 1,
+            "summaries.model": 1,
             "summaries.starred": 1,
             "summaries.exportRanges": 1,
             "summaries.sourceRefs.coverageStart": 1,

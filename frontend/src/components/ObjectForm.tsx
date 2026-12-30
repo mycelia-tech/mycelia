@@ -347,9 +347,12 @@ export function ObjectForm(
   >("string");
   const [showAddField, setShowAddField] = useState(false);
   const [isSummarizeOpen, setIsSummarizeOpen] = useState(false);
-  const summaryRange = !hideSummary && object.isConversation && object.timeRanges?.length === 1
+  // A range-only job would create a second conversation before the draft is saved.
+  const summaryObjectId = object._id?.toString();
+  const singleClip = !hideSummary && object.isConversation && object.timeRanges?.length === 1
     ? object.timeRanges[0]
     : undefined;
+  const summaryRange = summaryObjectId ? singleClip : undefined;
   const [selectedSummary, setSelectedSummary] = useState<any>(null);
 
   const updateField = (field: string, value: any) => {
@@ -465,7 +468,7 @@ export function ObjectForm(
           onOpenChange={setIsSummarizeOpen}
           startDate={summaryRange.start}
           endDate={summaryRange.end}
-          objectId={object._id?.toString()}
+          objectId={summaryObjectId}
           title="Summarize Conversation"
           description="Generate a summary for this conversation based on its time range."
         />
@@ -1292,6 +1295,9 @@ export function ObjectForm(
           Add Time Range
         </Button>
 
+        {singleClip?.start && singleClip.end && !summaryObjectId && (
+          <p className="text-xs text-muted-foreground">Save this conversation to generate a summary.</p>
+        )}
         {summaryRange?.start && summaryRange.end && (
           <Button
             variant="outline"

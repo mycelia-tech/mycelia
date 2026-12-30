@@ -62,6 +62,21 @@ describe("Meeting export", () => {
     expect(savedRecaps([saved], times)).toBe("Meeting\nSelected only");
     expect(savedRecaps([saved], [times[1]])).toBe("");
   });
+  it("keeps plain meeting recaps literal when reopening an export", () => {
+    const text = "# Heading\n2**3 + 4**2\n**literal**\n- [ ] Original";
+    const expected = "Meeting\n" + text;
+    const recap = { text, model: "meeting" };
+    const single = { ...item, timeRanges: item.timeRanges.slice(0, 1) };
+    expect(savedRecaps([{
+      ...item, summaries: [{ ...recap, exportRanges: times }],
+    }], times)).toBe(expected);
+    expect(savedRecaps([{ ...single, summaries: [recap] }], times)).toBe(expected);
+    expect(savedRecaps([{ ...single, summary: text, summaries: [] }], times)).toBe(expected);
+    expect(savedRecaps([{
+      ...single, summaries: [{ text, model: "passthrough" }],
+    }], times)).toBe(expected);
+  });
+
   it("keeps full recaps without internal links or recording markup", () => {
     const detail = "Two weeks. ".repeat(70).trim();
     const text = "## Tasks\n- [ ] Send **draft**. [00:35](/transcript?start=35&end=40)\n" + detail;

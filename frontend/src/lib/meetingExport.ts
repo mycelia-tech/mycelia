@@ -7,6 +7,7 @@ export interface Conversation {
   timeRanges?: { start: string | Date; end?: string | Date }[];
   summaries?: {
     text: string;
+    model?: string;
     starred?: boolean;
     exportRanges?: MeetingRange[];
     sourceRefs?: { coverageStart: string; coverageEnd: string };
@@ -43,7 +44,7 @@ export function clipConversations(items: Conversation[], window: MeetingRange) {
 // gaps. A clipped selection must not inherit text from those other periods.
 // Recaps are plain text in the meeting archive. Keep the complete note,
 // but omit server-relative transcript links and recording template markup.
-function plainRecap(text: string) {
+function recordingMarkdownToText(text: string) {
   return text
     .replace(/[ \t]*\[\d+:\d{2}\]\(\/transcript\?start=\d+&end=\d+\)/g, "")
     .replace(/^#{1,6}[ \t]+/gm, "")
@@ -58,11 +59,18 @@ export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
     if (!times.length || times.length !== item.timeRanges?.length) return [];
     const history = item.summaries ?? [];
     const summary = history.find((s) => s.starred) ?? history.at(-1);
+    const text = (summary?.text ?? item.summary)?.trim();
+    if (!text) return [];
+    // Meeting exports are editable plain text. Even Markdown-looking syntax
+    // (for example two exponent operators) belongs to the saved recap.
+    const literal = !summary || summary.model === "meeting" || summary.model === "passthrough";
+    const recap = [item.name, literal ? text : recordingMarkdownToText(text)]
+      .filter(Boolean).join("\n");
     if (summary?.exportRanges?.length) {
       const covers = (part: MeetingRange) =>
         ranges.some((r) => r.start <= part.start && r.end >= part.end);
       if (times.every(covers) && summary.exportRanges.every(covers)) {
-        return [[item.name, plainRecap(summary.text)].filter(Boolean).join("\n")];
+        return [recap];
       }
       return [];
     }
@@ -75,11 +83,7 @@ export function savedRecaps(items: Conversation[], ranges: MeetingRange[]) {
       ...times.map((r) => r.end),
       refs ? +new Date(refs.coverageEnd) : -Infinity,
     );
-    const text = (summary?.text ?? item.summary)?.trim();
-    if (!text || !ranges.some((r) => r.start <= start && r.end >= end)) {
-      return [];
-    }
-    return [[item.name, plainRecap(text)].filter(Boolean).join("\n")];
+    return ranges.some((r) => r.start <= start && r.end >= end) ? [recap] : [];
   }).join("\n\n");
 }
 
