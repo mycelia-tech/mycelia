@@ -75,6 +75,40 @@ Deno.test("dedicated STT environment drives transcription and records the report
   }
 });
 
+Deno.test("an empty busy response retains its HTTP status without replaying audio", async () => {
+  const previous = {
+    url: Deno.env.get("STT_SERVER_URL"),
+    key: Deno.env.get("PROXY_API_KEY"),
+    model: Deno.env.get("STT_MODEL"),
+  };
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    Deno.env.set("STT_SERVER_URL", "http://stt.example:8001/");
+    Deno.env.set("PROXY_API_KEY", "test-key");
+    Deno.env.set("STT_MODEL", "whisper");
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(null, { status: 429 });
+    };
+    await expect(
+      new TranscriptionResource().use({
+        action: "transcribe",
+        file: new Uint8Array([1, 2, 3]),
+        fileName: "sample.wav",
+        fileType: "audio/wav",
+        language: "auto",
+      }, {} as Auth),
+    ).rejects.toThrow("Failed to transcribe: HTTP 429");
+    expect(calls).toBe(1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreEnv("STT_SERVER_URL", previous.url);
+    restoreEnv("PROXY_API_KEY", previous.key);
+    restoreEnv("STT_MODEL", previous.model);
+  }
+});
+
 Deno.test("dedicated STT configuration rejects a missing proxy key", async () => {
   const previousUrl = Deno.env.get("STT_SERVER_URL");
   const previousKey = Deno.env.get("PROXY_API_KEY");

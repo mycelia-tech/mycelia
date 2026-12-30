@@ -34,6 +34,13 @@ jobs:
       - name: System dependencies
         if: matrix.group == 'backend' || matrix.group == 'python'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg portaudio19-dev libimage-exiftool-perl
+      - name: Require the reference FLAC codec and resource limits for ASR tests
+        if: matrix.group == 'gpu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flac util-linux
+          flac --version
+          prlimit --version
       - name: Install isolated browser test runtime
         if: matrix.group == 'e2e'
         working-directory: frontend

@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -25,8 +26,11 @@ class TestTransport(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_file(io.BytesIO(self.wav[:-2]))
 
-    @unittest.skipUnless("flac" in formats, "install flac and prlimit")
     def test_lossless_and_invalid_streams(self):
+        if "flac" not in formats:
+            if os.environ.get("CI") == "true":
+                self.fail("GPU CI requires flac and prlimit")
+            self.skipTest("install flac and prlimit")
         with tempfile.TemporaryDirectory() as root:
             output = Path(root) / "sample.flac"
             subprocess.run(

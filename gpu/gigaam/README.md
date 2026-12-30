@@ -13,7 +13,7 @@ can wait up to 90 seconds for the GPU before receiving HTTP 429. While
 both requests are in flight, further uploads receive HTTP 429 immediately.
 Allow room for the resident model alongside
 other GPU workloads. Audio stays in memory or the container's temporary
-filesystem. The API provides file ASR only. Keep live preview and speaker
+filesystem. The API provides file ASR only. The optional [Omi Live adapter](live/README.md) sends overlapping windows to this API from a separate WhisperLiveKit process. Keep live preview and speaker
 separation configured separately.
 
 ## Optional lossless transport

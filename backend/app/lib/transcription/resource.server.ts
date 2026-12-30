@@ -433,7 +433,11 @@ export class TranscriptionResource
               code: 2,
               message: `API error: ${proxyResponse.status}`,
             });
-            throw new Error(`Failed to transcribe: ${errorBody}`);
+            const detail = errorBody.trim();
+            throw new Error(
+              `Failed to transcribe: HTTP ${proxyResponse.status}` +
+                (detail ? ` — ${detail}` : ""),
+            );
           }
 
           const responseText = uploaded?.text ?? await proxyResponse.text();

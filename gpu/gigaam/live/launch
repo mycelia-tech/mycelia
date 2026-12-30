@@ -1,0 +1,21 @@
+#!/bin/bash
+# Called by the same disk-guarded watch as the other Omi ASR frontends.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+test -f enabled || exit 0
+exec 9>launch.lock
+flock -n 9 || exit 0
+exec 8<>../../qwen/.qwen-switch.lock
+flock -n 8 || exit 0
+ingress=$(docker inspect --format '{{if .State.Running}}{{.Id}}{{end}}' omiloc-docker-ingress-1)
+test -n "$ingress"
+service=gigaam-live-wlk-1
+args=(up -d --no-build --pull never --no-deps)
+if docker inspect "$service" >/dev/null 2>&1; then
+    test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$service")" = gigaam-live
+    if [[ $(docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$service") == "true container:$ingress" ]]; then
+        exit 0
+    fi
+    args+=(--force-recreate)
+fi
+docker compose -f compose.json "${args[@]}" wlk
