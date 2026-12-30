@@ -1,6 +1,6 @@
 import { pendingWorkChangeFilter } from "@/lib/jobs/pending-work.ts";
 import { z } from "zod";
-import { ObjectId } from "mongodb";
+import type { ObjectId } from "mongodb";
 import type { JobCapability } from "@/lib/jobs/job-registry.ts";
 import { env } from "#/env.ts";
 import { callResource } from "@myceliasdk/resources.ts";
@@ -206,39 +206,19 @@ async function persistSequence(
     }
   }
 
-  const sequenceId = new ObjectId();
-
-  // Create sequence record
-  await mongo({
-    action: "insertOne",
-    collection: "transcription_sequences",
-    doc: {
-      _id: sequenceId,
-      original_id: seq.originalId,
-      fromIndex: chunksInOrder[0].index,
-      toIndex: chunksInOrder[chunksInOrder.length - 1].index,
-      chunk_count: chunksInOrder.length,
-      start: chunksInOrder[0].start,
-      end: chunksInOrder[chunksInOrder.length - 1].start,
-      state: "ready",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      is_continuation: seq.isContinuation,
-    },
-  });
-
-  // The earliest chunk of a partial sequence belongs to its continuation.
-  const owned = seq.isPartial ? chunksInOrder.slice(1) : chunksInOrder;
-  const result = await mongo({
-    action: "updateMany",
-    collection: "audio_chunks",
-    query: {
-      _id: { $in: owned.map((chunk) => chunk._id) },
-      transcription_sequence_id: { $exists: false },
-    },
-    update: { $set: { transcription_sequence_id: sequenceId } },
-  });
-  return result.modifiedCount;
+  // Publish the ready work and assign its chunks in a single server
+  // transaction. A retry never sees a ready sequence with unowned audio.
+  const result = await callResource("transcription", {
+    action: "createSequence",
+    originalId: seq.originalId,
+    chunkIds: chunksInOrder.map((chunk) => chunk._id),
+    partial: seq.isPartial,
+    continuation: seq.isContinuation,
+  }, {
+    jwt: Deno.env.get("MYCELIA_JWT")!,
+    myceliaUrl: Deno.env.get("MYCELIA_URL")!,
+  }) as { processed: number };
+  return result.processed;
 }
 
 const capability: JobCapability = {
@@ -250,6 +230,7 @@ const capability: JobCapability = {
     hasMore: z.boolean(),
   })),
   policies: [
+    { resource: "transcription/audio", action: "createSequence", effect: "allow" },
     { resource: "db/audio_chunks", action: "read", effect: "allow" },
     { resource: "db/audio_chunks", action: "update", effect: "allow" },
     {

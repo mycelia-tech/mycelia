@@ -1,5 +1,7 @@
 import { checkFileRoute, checkReportedModel, listedModels, remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
 import { z } from "zod";
+import { getMongoResource, getRootDB } from "@/lib/mongo/core.server.ts";
+import { createSequence, createSequenceRequest } from "./create-sequence.server.ts";
 import { transcriptionBackoff } from "./provider-backoff.ts";
 import { Buffer } from "node:buffer";
 import { Resource } from "@/lib/auth/resources.ts";
@@ -9,6 +11,7 @@ import { getServerConfig } from "@/lib/config/serverConfig.server.ts";
 import { normalizeOpenAIBaseUrl } from "@/lib/llm/model-routing.ts";
 
 const transcriptionRequestSchema = z.discriminatedUnion("action", [
+  createSequenceRequest,
   z.object({
     action: z.literal("transcribe"),
     file: z.any(),
@@ -84,6 +87,7 @@ function reportedSttModel(body: string): string | undefined {
 export class TranscriptionResource
   implements Resource<TranscriptionRequest, TranscriptionResponse> {
   code = "transcription";
+  getRootDB = getRootDB;
   description = "Audio transcription";
   schemas: {
     request: z.ZodType<TranscriptionRequest>;
@@ -216,6 +220,8 @@ export class TranscriptionResource
 
     try {
       switch (input.action) {
+        case "createSequence":
+          return await createSequence(input, await getMongoResource(auth), await this.getRootDB());
         case "environment_status": {
           let config: Awaited<ReturnType<typeof getServerConfig>> | null = null;
           try {

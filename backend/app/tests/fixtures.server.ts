@@ -21,6 +21,7 @@ import { MessengerResource } from "@/lib/messenger/resource.server.ts";
 import { JobsResource } from "@/lib/resources/worker.ts";
 import { SearchResource } from "@/lib/search/resource.server.ts";
 import { DocsResource } from "@/lib/docs/resource.server.ts";
+import { TranscriptionResource } from "@/lib/transcription/resource.server.ts";
 import { ConfigResource } from "@/lib/config/resource.server.ts";
 import { z } from "zod";
 import type { Request } from "express";
@@ -184,6 +185,8 @@ defineFixture({
     const search = new SearchResource();
     const docs = new DocsResource();
     const config = new ConfigResource();
+    const transcription = new TranscriptionResource();
+    transcription.getRootDB = async () => isolatedDB;
     resource.getRootDB = async () => isolatedDB;
     fs.getRootDB = async () => isolatedDB;
     defaultResourceManager.registerResource(resource);
@@ -195,6 +198,7 @@ defineFixture({
     defaultResourceManager.registerResource(search);
     defaultResourceManager.registerResource(docs);
     defaultResourceManager.registerResource(config);
+    defaultResourceManager.registerResource(transcription);
 
     return {
       db: isolatedDB,

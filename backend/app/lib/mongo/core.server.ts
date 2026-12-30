@@ -609,11 +609,17 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
         timeoutMS: TIMELINE_DENSITY_SOURCE_WRITE_TIMEOUT_MS,
       }
       : {};
+    // Mongo's driver forbids per-operation timeoutMS in a transaction.
+    // The transaction owns the deadline for all participating operations.
+    const session = updateSession.getStore();
+    const writeOptions = session ? { session } : { ...sourceWriteOptions, session };
     switch (input.action) {
       case "find": {
         const limit = input.options?.limit ?? 1000;
-        return collection.find(input.query, input.options).batchSize(limit)
-          .limit(limit).toArray();
+        return collection.find(input.query, {
+          ...input.options,
+          session,
+        }).batchSize(limit).limit(limit).toArray();
       }
       case "findOne":
         return collection.findOne(input.query, input.options);
@@ -642,7 +648,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
           ...normalizeInsertedDocument(input.collection, input.doc),
           updatedAt: new Date(),
         };
-        return collection.insertOne(doc, sourceWriteOptions);
+        return collection.insertOne(doc, writeOptions);
       }
       case "insertMany": {
         const docs = input.docs.map((doc) => ({
@@ -664,8 +670,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
           {};
         return collection.updateOne(input.query, update, {
           ...options,
-          ...sourceWriteOptions,
-          session: updateSession.getStore(),
+          ...writeOptions,
         });
       }
       case "updateMany": {
@@ -682,7 +687,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
         return collection.updateMany(
           input.query,
           update,
-          { ...options, ...sourceWriteOptions, session: updateSession.getStore() },
+          { ...options, ...writeOptions },
         );
       }
       case "deleteOne":
@@ -918,7 +923,7 @@ export class MongoResource implements Resource<MongoRequest, MongoResponse> {
   };
 }
 
-// Server-only scope for sequential updateOne/updateMany operations. Keep
+// Server-only scope for sequential find, insertOne and updateOne/Many. Keep
 // authorization, query modifiers and timestamps in the normal resource path.
 // Never accept a driver session or transaction identifier from a request.
 const updateSession = new AsyncLocalStorage<ClientSession>();
@@ -926,10 +931,11 @@ const updateSession = new AsyncLocalStorage<ClientSession>();
 export async function withMongoUpdateTransaction<T>(
   operation: () => Promise<T>,
   database?: Db,
+  options?: { timeoutMS: number },
 ): Promise<T> {
   const db = database ?? await getRootDB();
   return await db.client.withSession((session) =>
-    session.withTransaction(() => updateSession.run(session, operation))
+    session.withTransaction(() => updateSession.run(session, operation), options)
   );
 }
 
