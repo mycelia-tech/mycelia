@@ -44,9 +44,9 @@ Deno.test("pending-work lookup returns false for an empty cursor", async () => {
 for (
   const [worker, collection, updates] of [
     [vad, "audio_chunks", []],
-    [sequence, "audio_chunks", ["vad", "vad.has_speech"]],
+    [sequence, "audio_chunks", ["vad", "vad.has_speech", "processing_by"]],
     [transcription, "transcription_sequences", ["state"]],
-    [extractor, "conversation_chunks", ["state"]],
+    [extractor, "conversation_chunks", ["state", "extractionRetryAfter", "processingStartedAt"]],
     [summarization, "objects", [
       "isConversation",
       "timeRanges",

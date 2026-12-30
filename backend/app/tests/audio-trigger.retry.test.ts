@@ -6,6 +6,7 @@ import { triggerManager } from "@/lib/jobs/trigger-manager.ts";
 import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { up as audioPipelineIndexes } from "#/migrations/0021_audio_pipeline_stats_indexes.ts";
 import { up as pendingWorkIndexes } from "#/migrations/0049_pending_work_contract_indexes.ts";
+import extractor from "#/workers/conversationExtractorMerged.ts";
 import transcription from "#/workers/transcription.ts";
 
 Deno.test(
@@ -64,5 +65,40 @@ Deno.test(
     expect(checks[1]).toBeLessThan(checks[0]);
     await sequences.updateOne({ state: "error" }, { $set: { updatedAt: new Date(0) } });
     expect(await pending()).toBe(1);
+  }),
+);
+
+Deno.test(
+  "extraction restarts at the earliest error or stale processing deadline",
+  withFixtures(["Admin", "Mongo"], async (admin, { db }) => {
+    await pendingWorkIndexes(db);
+    const mongo = getMongoResource(admin);
+    const chunks = db.collection("conversation_chunks");
+    const now = Date.now();
+    const checks: number[] = [];
+    const pending = () =>
+      extractor.hasPendingWork!({
+        mongo,
+        reason: "startup",
+        scheduleRecheck: (ms) => checks.push(Date.now() + ms),
+      });
+    await chunks.insertMany([
+      { state: "error", extractionRetryAfter: new Date(now + 900_000) },
+      { state: "error", extractionRetryAfter: new Date(now + 300_000) },
+      { state: "completed", extractionRetryAfter: new Date(now + 1_000) },
+    ]);
+    expect(await pending()).toBe(false);
+    expect(Math.abs(checks[0] - now - 300_000)).toBeLessThan(1000);
+    await chunks.insertOne({
+      state: "processing",
+      processingStartedAt: new Date(now - 540_000),
+    });
+    expect(await pending()).toBe(false);
+    expect(Math.abs(checks[1] - now - 60_001)).toBeLessThan(1000);
+    await chunks.updateOne({ state: "error" }, {
+      $set: { extractionRetryAfter: new Date(0) },
+    });
+    expect(await pending()).toBe(true);
+    expect(checks).toHaveLength(2);
   }),
 );

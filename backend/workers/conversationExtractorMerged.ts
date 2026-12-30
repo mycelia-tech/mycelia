@@ -373,11 +373,53 @@ const capability: JobCapability = {
   // worker at one automatic job even when runtime concurrency was higher.
   // The LLM resource still enforces each local/OpenRouter profile's own
   // concurrency budget while this worker fills its configured BullMQ slots.
-  hasPendingWork: async ({ mongo }) =>
-    await hasIndexedPendingWork(mongo, {
-      collection: "conversation_chunks",
-      query: buildConversationChunkClaimQuery(),
-    }),
+  hasPendingWork: async ({ mongo, scheduleRecheck }) => {
+    const collection = "conversation_chunks";
+    const now = new Date();
+    if (await hasIndexedPendingWork(mongo, {
+      collection,
+      query: buildConversationChunkClaimQuery({}, now),
+    })) return true;
+
+    // Change streams see the error immediately, not the passage of time.
+    // Check each indexed deadline separately so a stale claim cannot hide
+    // a shorter error backoff (and vice versa), including after a restart.
+    if (scheduleRecheck) {
+      const [retry, claim] = await Promise.all([
+        mongo({
+          action: "findOne",
+          collection,
+          query: { state: "error", extractionRetryAfter: { $gt: now } },
+          options: {
+            sort: { extractionRetryAfter: 1 },
+            projection: { extractionRetryAfter: 1 },
+          },
+        }),
+        mongo({
+          action: "findOne",
+          collection,
+          query: {
+            state: "processing",
+            processingStartedAt: {
+              $gte: new Date(now.getTime() - PROCESSING_TIMEOUT_MS),
+            },
+          },
+          options: {
+            sort: { processingStartedAt: 1 },
+            projection: { processingStartedAt: 1 },
+          },
+        }),
+      ]);
+      // An error is claimable at its deadline, a claim strictly after it.
+      const deadline = Math.min(
+        retry?.extractionRetryAfter?.getTime() ?? Infinity,
+        (claim?.processingStartedAt?.getTime() ?? Infinity) +
+          PROCESSING_TIMEOUT_MS + 1,
+      );
+      if (Number.isFinite(deadline)) scheduleRecheck(deadline - Date.now());
+    }
+    return false;
+  },
   use: async (job) => {
     const input = job.data as MergedExtractorJobData;
     const maxPromptChars = input.maxPromptChars ??
@@ -957,7 +999,7 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:conversation_chunks",
         name: "chunk_ready",
-        filter: pendingWorkChangeFilter("state"),
+        filter: pendingWorkChangeFilter("state", "extractionRetryAfter", "processingStartedAt"),
       },
     ],
     ...getTriggerTiming("conversation_extractor_merged"),

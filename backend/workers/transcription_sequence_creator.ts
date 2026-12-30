@@ -358,7 +358,7 @@ const capability: JobCapability = {
       {
         channel: "mycelia:mongo:audio_chunks",
         name: "new_speech_chunk",
-        filter: pendingWorkChangeFilter("vad", "vad.has_speech"),
+        filter: pendingWorkChangeFilter("vad", "vad.has_speech", "processing_by"),
       },
     ],
     ...getTriggerTiming("transcription_sequence_creator"),
