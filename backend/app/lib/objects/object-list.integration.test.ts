@@ -265,3 +265,65 @@ Deno.test(
     expect(joined.every((row: any) => row.orphaned === 1)).toBe(true);
   }),
 );
+
+Deno.test(
+  "entity typing backlog follows the stored marker, including other results and manual flags",
+  withFixtures(["Admin", "Mongo"], async (admin: Auth, { db }) => {
+    await warmMongo(db);
+    const objects = getObjectsResource(admin);
+    const { insertedId } = await objects({
+      action: "create",
+      object: {
+        name: "Example",
+        metadata: { aiProvenance: { source: "original" } },
+      },
+    });
+    const id = insertedId.toString();
+    const marker = "metadata.aiProvenance.entityTyping";
+    const other = { task: "entity_typing", type: "other", setFlag: null };
+    const pending = () =>
+      db.collection("objects").countDocuments({
+        _id: insertedId,
+        _entityTypingPending: true,
+      });
+    let { version } = await objects({ action: "get", id });
+    async function update(field: string, value: unknown) {
+      const result = await objects({
+        action: "update",
+        id,
+        version,
+        field,
+        value,
+      });
+      version = result.version;
+      return result;
+    }
+
+    expect(await pending()).toBe(1);
+    const classified = await update(marker, other);
+    expect(classified.metadata.aiProvenance).toEqual({
+      source: "original",
+      entityTyping: other,
+    });
+    const stored = await db.collection("objects").findOne({ _id: insertedId });
+    expect(stored?._listCategories).toEqual(["other"]);
+    expect(await pending()).toBe(0);
+    await update(marker, null);
+    expect(await pending()).toBe(1);
+    await update("metadata.aiProvenance", { entityTyping: other });
+    expect(await pending()).toBe(0);
+    await update("metadata", {});
+    expect(await pending()).toBe(1);
+    await update(marker + ".type", "other");
+    expect(await pending()).toBe(0);
+    await update(marker + ".type", null);
+    expect(await pending()).toBe(0); // MongoDB preserves the empty parent.
+    await update("isPlace", false);
+    await update(marker, null);
+    expect(await pending()).toBe(0);
+    await update("isPlace", null);
+    expect(await pending()).toBe(1);
+    await update("isPlace", true);
+    expect(await pending()).toBe(0);
+  }),
+);

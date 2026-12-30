@@ -1357,12 +1357,26 @@ export class ObjectsResource
         }
 
         const typeFields = OBJECT_LIST_TYPE_FLAGS.map(([flag]) => flag);
+        const typingPath = "metadata.aiProvenance.entityTyping";
         if (
           typeFields.includes(input.field) || input.field === "name" ||
-          input.field === "metadata.aiProvenance.entityTyping"
+          input.field === "metadata" ||
+          input.field === "metadata.aiProvenance" ||
+          input.field === typingPath || input.field.startsWith(typingPath + ".")
         ) {
+          // Mirror Mongo's nested write for the fields used by the catalog.
+          // A flat dotted key would leave the old classification in the preview.
           const next = { ...current };
-          if (input.value === null || input.value === undefined) {
+          if (input.field === "metadata.aiProvenance") {
+            next.metadata = { aiProvenance: input.value };
+          } else if (input.field === typingPath) {
+            next.metadata = { aiProvenance: { entityTyping: input.value } };
+          } else if (input.field.startsWith(typingPath + ".")) {
+            // Setting a child creates the marker. Unsetting one never removes it.
+            if (input.value != null) {
+              next.metadata = { aiProvenance: { entityTyping: {} } };
+            }
+          } else if (input.value == null) {
             delete next[input.field];
           } else {
             next[input.field] = input.value;

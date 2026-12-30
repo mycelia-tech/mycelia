@@ -1062,6 +1062,10 @@ Keep live service availability separate from corpus-wide statistics:
   state. A timeout preserves that metric's previous value. Entity typing never
   falls back to the former negative full scan: after `objectListCatalogBackfill`
   validates schema v2, it uses the partial `_entityTypingPending` index.
+  Saving an entity classification clears the pending indicator in the same
+  write, including an `other` result without a type flag. Clearing the marker
+  makes a named object eligible again only if no type flag is present. An
+  explicit `false` flag still counts as a manual decision.
 - Voice identity status reads profile/campaign metadata only. The global active
   diarization classification `$group` runs only through **Calculate exact**. A
   calibration is usable only when its profile id, profile revision, and
