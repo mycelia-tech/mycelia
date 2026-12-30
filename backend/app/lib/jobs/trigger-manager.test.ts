@@ -1,4 +1,5 @@
 import { expect } from "@std/expect";
+import { stub } from "@std/testing/mock";
 import {
   acquireTriggerRun,
   buildTriggeredJobData,
@@ -6,6 +7,7 @@ import {
   getTriggerFreeSlots,
   isCapacityBlockedEnqueueError,
   isHealthBlockedEnqueueError,
+  TriggerManager,
 } from "./trigger-manager.ts";
 
 Deno.test("overlapping triggers cannot reserve the same worker slots", () => {
@@ -109,4 +111,37 @@ Deno.test("provider capacity is a normal bounded trigger stop", () => {
   expect(isCapacityBlockedEnqueueError("provider health check failed")).toBe(
     false,
   );
+});
+
+Deno.test("event-only workers schedule one health retry and can re-arm after it fires", async () => {
+  const registry = { list: () => [] } as unknown as ConstructorParameters<
+    typeof TriggerManager
+  >[0];
+  const manager = new TriggerManager(registry);
+  const timers: Array<() => void> = [];
+  const calls: string[] = [];
+  const clock: { setTimeout(callback: () => void, ms: number): unknown } =
+    globalThis;
+  using _timeout = stub(clock, "setTimeout", (callback, ms) => {
+    expect(ms).toBe(60000);
+    return timers.push(callback);
+  });
+  using _trigger = stub(manager, "triggerNow", (name) => {
+    calls.push(name);
+    return Promise.resolve(true);
+  });
+  await manager.start();
+  try {
+    manager.scheduleHealthRetry("transcription");
+    manager.scheduleHealthRetry("transcription");
+    expect(timers).toHaveLength(1);
+    timers.shift()!();
+    manager.scheduleHealthRetry("transcription");
+    timers.shift()!();
+    expect(calls).toEqual(["transcription", "transcription"]);
+  } finally {
+    await manager.stop();
+  }
+  manager.scheduleHealthRetry("transcription");
+  expect(timers).toHaveLength(0);
 });

@@ -105,10 +105,7 @@ export async function startWorkers() {
       jobType,
       config?.workers?.[jobType]?.concurrency,
     );
-    if (
-      jobType === "histRecalculation" ||
-      jobType === "transcription_sequence_creator"
-    ) {
+    if (getWorkerConcurrencyRange(jobType).max === 1) {
       // Serialize timeline campaigns and sequence creation across backends.
       // A second creator must not read the same unassigned speech chunks.
       await getQueue(jobType).setGlobalConcurrency(1);
@@ -299,6 +296,13 @@ export async function startWorkers() {
         },
       });
 
+      if (
+        jobType === "transcription" &&
+        /(?:Failed to transcribe|File ASR preflight failed): HTTP (?:429|5\d\d)\b/
+          .test(failedReason ?? "")
+      ) {
+        triggerManager.scheduleHealthRetry(jobType);
+      }
       await publishJobUpdate(jobId, jobType, "job.failed", {
         state: "failed",
         finishedOn: finishedAt.getTime(),

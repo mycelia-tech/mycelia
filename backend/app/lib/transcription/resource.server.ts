@@ -1,5 +1,6 @@
 import { checkFileRoute, checkReportedModel, listedModels, remainingFileBudget, sendFileAudio, supportsFileTransport } from "./file-transport.ts";
 import { z } from "zod";
+import { transcriptionBackoff } from "./provider-backoff.ts";
 import { Buffer } from "node:buffer";
 import { Resource } from "@/lib/auth/resources.ts";
 import { Auth } from "@/lib/auth/core.server.ts";
@@ -403,15 +404,21 @@ export class TranscriptionResource
           checkFileRoute(provider.model, input.model);
           formData.append("model", input.model || provider.model || "whisper");
 
+          const request: typeof fetch = async (url, init) => {
+            const response = await fetch(url, init);
+            transcriptionBackoff.observe(provider.id, response.status);
+            return response;
+          };
           const fileRoute = supportsFileTransport(provider.model);
           const uploaded = fileRoute
             ? await sendFileAudio(
               provider,
               formData,
               remainingFileBudget(input.transportDeadline, provider.model),
+              request,
             )
             : undefined;
-          const proxyResponse = uploaded?.response ?? await fetch(
+          const proxyResponse = uploaded?.response ?? await request(
             provider.baseUrl.replace(/\/$/, "") + "/v1/audio/transcriptions",
             {
               method: "POST",

@@ -28,6 +28,7 @@ import { fillWorkerDefaults } from "./worker-defaults.ts";
 import { sanitizeEnqueueData } from "./enqueue-data.ts";
 import { TranscriptionResource } from "@/lib/transcription/resource.server.ts";
 import { selectTranscriptionProvider } from "@/lib/transcription/provider-routing.ts";
+import { transcriptionBackoff } from "@/lib/transcription/provider-backoff.ts";
 import {
   applyDiarizatorHealthConstraints,
   buildDiarizatorJobSnapshot,
@@ -1145,14 +1146,13 @@ export async function enqueueJob(
           sttHealth?.routes?.filter((route) => route.status === "healthy")
             .map((route) => route.providerProfileId) ?? [],
         );
-        const providers = sttHealth?.routes?.length
-          ? configuredProviders.filter((provider) =>
-            healthyProfileIds.has(provider.id)
-          )
-          : configuredProviders;
-        if (providers.length === 0) {
-          throw new Error("No healthy STT provider profiles are available");
-        }
+        const providers = await transcriptionBackoff.forEnqueue(
+          sttHealth?.routes?.length
+            ? configuredProviders.filter((provider) =>
+              healthyProfileIds.has(provider.id)
+            )
+            : configuredProviders,
+        );
         const transcriptionQueue = getQueue("transcription");
         const reservedJobs = await transcriptionQueue.getJobs(
           [...RESERVED_PROVIDER_JOB_STATES],
@@ -1214,6 +1214,8 @@ export async function enqueueJob(
     if (!provider) {
       throw new Error(`STT provider profile not found: ${providerProfileId}`);
     }
+    // A hasMore continuation may already have a pinned routing snapshot.
+    await transcriptionBackoff.forEnqueue([provider]);
     const reservedJobs = await getQueue("transcription").getJobs(
       [...RESERVED_PROVIDER_JOB_STATES],
       0,

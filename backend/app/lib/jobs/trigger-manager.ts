@@ -493,20 +493,23 @@ export class TriggerManager {
       // A health-blocked enqueue retries on a short timer instead of waiting
       // out the full trigger interval, so work resumes shortly after the
       // provider recovers. One pending retry per job.
-      if (
-        isHealthBlockedEnqueueError(errorMsg) && this.isRunning &&
-        !this.healthRetryTimers.has(jobName)
-      ) {
-        const timer = setTimeout(() => {
-          this.healthRetryTimers.delete(jobName);
-          if (!this.isRunning) return;
-          this.checkAndTrigger(cap, `${reason} (health retry)`).catch(() => {});
-        }, 60_000);
-        this.healthRetryTimers.set(jobName, timer);
+      if (isHealthBlockedEnqueueError(errorMsg)) {
+        this.scheduleHealthRetry(jobName);
       }
     } finally {
       this.triggersInFlight.delete(jobName);
     }
+  }
+
+  // A change notification can arrive before the failing job releases its
+  // slot. Recheck once after the failure even in event-only trigger mode.
+  scheduleHealthRetry(jobName: string) {
+    if (!this.isRunning || this.healthRetryTimers.has(jobName)) return;
+    const timer = setTimeout(() => {
+      this.healthRetryTimers.delete(jobName);
+      this.triggerNow(jobName, "health retry").catch(() => {});
+    }, 60_000);
+    this.healthRetryTimers.set(jobName, timer);
   }
 
   async stop() {
