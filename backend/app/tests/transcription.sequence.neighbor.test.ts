@@ -6,6 +6,9 @@ import { withFixtures } from "@/tests/fixtures.server.ts";
 import { getMongoResource } from "@/lib/mongo/core.server.ts";
 import { ObjectId } from "bson";
 import type { Db } from "mongodb";
+import { up as sequenceRange } from "#/migrations/0008_update_transcription_sequences_range.ts";
+import { up as chunkLookup } from "#/migrations/0009_audio_chunks_original_index.ts";
+import { up as pendingChunks } from "#/migrations/0089_audio_sequence_pending_start_index.ts";
 import transcription_sequence_creator from "#/workers/transcription_sequence_creator.ts";
 
 Deno.test(
@@ -127,9 +130,18 @@ Deno.test(
   }),
 );
 
+// The first two cases above run the full migration chain. The incremental
+// cases only need the range, neighbor lookup and pending-work indexes.
+async function createSequenceIndexes(db: Db) {
+  await sequenceRange(db, db.client);
+  await chunkLookup(db, db.client);
+  await pendingChunks(db);
+}
+
 Deno.test(
   "Sequence Creator - incremental VAD updates never replay earlier speech",
-  withFixtures(["Admin", "Mongo", "Migrations", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+  withFixtures(["Admin", "Mongo", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+    await createSequenceIndexes(db);
     const original_id = new ObjectId();
     const chunks = db.collection("audio_chunks");
     const arrive = async (...indices: number[]) => {
@@ -162,7 +174,8 @@ Deno.test(
 
 Deno.test(
   "Sequence Creator - ignore absent, busy, invalid or already assigned neighbors",
-  withFixtures(["Admin", "Mongo", "Migrations", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+  withFixtures(["Admin", "Mongo", "MockCallResourceSDK"], async (_admin, { db }: { db: Db }) => {
+    await createSequenceIndexes(db);
     const cases = [
       { original_id: new ObjectId() },
       { processing_by: "other" },
